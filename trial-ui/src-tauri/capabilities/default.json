@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "PC Agent UI Trial default capability, sirf UI",
+  "identifier": "default",
+  "permissions": [
+    "core:default",
+    "core:event:allow-listen",
+    "core:window:allow-set-ignore-cursor-events",
+    "core:window:allow-set-focus"
+  ],
+  "windows": [
+    "main"
+  ]
+}

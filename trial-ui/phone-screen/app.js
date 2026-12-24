@@ -1,0 +1,81 @@
+import { open } from "./box.js";
+import { initPhoneCall } from "./call.js";
+import { initPhoneScreen } from "./screen.js";
+const $ = id => document.getElementById(id), store = localStorage, get = (k, d) => JSON.parse(store.getItem(k) ?? "null") ?? d, put = (k, v) => store.setItem(k, JSON.stringify(v));
+
+// The pairing link carries the key after "#", which browsers never send to a server. It is then removed from the address.
+const given = location.hash.match(/^#k=([A-Za-z0-9_-]{43})$/); if (given) { store.setItem("key", given[1]); history.replaceState(null, "", location.pathname); }
+const key = store.getItem("key"), box = key ? await open(key) : null;
+const call = (path, o = {}) => fetch(path, { ...o, headers: { authorization: "Bearer " + box.token, "content-type": "application/json" } });
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+let online = true, lastChat = -1, geminiKey = "";
+// Ek hi key: PC encrypted snapshot mein bhejta hai. Key kabhi
+// localStorage mein save nahi hoti, sirf yaad mein rehti hai.
+store.removeItem("geminiKeyPhone");
+{ const old = get("snap", null); if (old && "geminiKey" in old) { delete old.geminiKey; put("snap", old); } }
+const snapshot = () => { const s = get("snap", null); return s ? { ...s, geminiKey } : (geminiKey ? { geminiKey } : null); };
+
+function draw() {
+  const s = get("snap", null), queue = get("queue", []);
+  if (!box) { $("lead").textContent = "Not paired yet"; $("why").textContent = "On your PC, open ITACHI settings, choose Connections, then Phone, and scan the code."; $("dock").hidden = true; $("chatWrap").hidden = true; return; }
+  $("state").textContent = !online ? `Offline.${s ? ` From your PC ${ago(s.at)}.` : ""}` : s ? `From your PC ${ago(s.at)}` : "Waiting for your PC to send the first update.";
+
+  // Approval cards: asal action summary, Approve/Reject exact id ke saath.
+  const pending = new Set(queue.concat(get("sent", [])).filter(q => q.kind === "approve" || q.kind === "decline").map(q => q.approval));
+  $("approvals").replaceChildren(...(s?.approvals ?? []).filter(a => !pending.has(a.id)).map(a => {
+    const card = el("article", null, "approval");
+    card.append(el("h2", "Approval chahiye"), el("p", a.summary));
+    if (a.expires) card.append(el("small", "Waqt khatam: " + new Date(a.expires).toLocaleTimeString()));
+    const row = el("div", null, "row");
+    const yes = el("button", "✓ Approve", "yes"); yes.onclick = () => add({ kind: "approve", approval: a.id });
+    const no = el("button", "✕ Reject", "no"); no.onclick = () => add({ kind: "decline", approval: a.id });
+    row.append(yes, no); card.append(row); return card;
+  }));
+
+  // Chat: snapshot s.chat (who = owner/dost), aakhri 30 PC se aate hain.
+  const msgs = s?.chat ?? [];
+  const mine = queue.concat(get("sent", []).filter(x => x.at > (s?.at ?? 0))).filter(q => q.kind === "chat");
+  $("chat").replaceChildren(
+    ...(msgs.length || mine.length ? [] : [el("p", "Abhi koi baat nahi hui. Neeche likh kar bhejo.", "empty")]),
+    ...msgs.map(m => { const b = el("div", null, "msg " + (m.who === "owner" ? "mine" : "dost")); b.append(el("small", m.who === "owner" ? "Tum" : "Dost"), el("p", m.text)); return b; }),
+    ...mine.map(q => { const b = el("div", null, "msg mine waiting"); b.append(el("small", "Tum · ja raha hai"), el("p", q.text)); return b; })
+  );
+  const total = msgs.length + mine.length;
+  if (total !== lastChat) { lastChat = total; $("chat").scrollTop = $("chat").scrollHeight; }
+
+  phoneScreen.draw();
+  const done = new Set(queue.concat(get("sent", [])).filter(q => q.kind === "done").map(q => q.task));
+  const finished = (id, title) => { const b = el("button", "Mark done"); b.onclick = () => add({ kind: "done", task: id, title }); return b; };
+  const first = s?.leadId && !done.has(s.leadId); $("lead").textContent = !s ? "" : first || !s.leadId ? s.lead : "Done. Your PC will choose what's next."; $("why").textContent = first ? s.why : ""; $("act").replaceChildren(...(first ? [finished(s.leadId, s.lead)] : []));
+  $("next").replaceChildren(...(s?.next ?? []).filter(t => !done.has(t.id)).map(t => { const li = el("li", null, t.late ? "late" : ""); li.append(el("span", t.title), el("small", t.when)); li.append(finished(t.id, t.title)); return li; }));
+  $("issues").replaceChildren(...(s?.issues?.length ? [el("h2", "Needs attention"), ...s.issues.map(i => { const p = el("p", i.what + " "); p.append(el("span", i.do ?? "", "warn")); return p; })] : []));
+  const label = q => q.kind === "done" ? `Done: ${q.title}` : q.kind === "approve" ? "Approve bhej diya" : q.kind === "decline" ? "Reject bhej diya" : q.kind === "stop" ? "Stop bhej diya" : q.kind === "screen" ? "Screen mangi hai" : q.text;
+  const wait = queue.concat(get("sent", []).filter(x => x.at > (s?.at ?? 0))).filter(q => q.kind !== "chat");
+  $("waiting").replaceChildren(...(wait.length ? [el("h2", "Waiting for your PC"), ...wait.map(q => el("p", label(q)))] : []));
+}
+
+async function add(item) { put("queue", [...get("queue", []), { ...item, id: crypto.randomUUID(), at: Date.now() }]); draw(); await sync(); }
+
+let busy = false;
+async function sync() {
+  if (!box || busy) return; busy = true;
+  try {
+    for (const q of get("queue", [])) { // kept until the server has it; the id makes a repeat harmless
+      const r = await call("/v1/inbox", { method: "POST", body: JSON.stringify({ id: q.id, box: await box.seal("inbox:" + q.id, q) }) }); if (!r.ok) throw new Error((await r.json()).error);
+      put("queue", get("queue", []).filter(x => x.id !== q.id)); put("sent", [...get("sent", []), q].slice(-50));
+    }
+    const r = await call("/v1/snapshot"); online = true;
+    if (r.ok) { const d = await r.json(); if (d.seq > (get("snap", null)?.seq ?? 0)) { const s = await box.unseal("snapshot:" + d.seq, d.box); geminiKey = s.geminiKey || ""; const { geminiKey: _k, ...rest } = s; put("snap", { ...rest, seq: d.seq }); put("sent", get("sent", []).filter(x => x.at > s.at)); } }
+    else if (r.status === 401) { draw(); $("state").textContent = "This phone's access was withdrawn. Pair it again from the PC."; busy = false; return; }
+  } catch { online = false; }
+  busy = false; draw();
+}
+
+$("chatSay").onsubmit = e => { e.preventDefault(); const t = $("chatText").value.trim(); if (!t) return; $("chatText").value = ""; add({ kind: "chat", text: t }); };
+$("stopBtn").onclick = () => add({ kind: "stop" });
+$("say").onsubmit = e => { e.preventDefault(); const t = $("text").value.trim(); if (!t) return; $("text").value = ""; add({ kind: document.querySelector("[name=kind]:checked").value, text: t }); };
+addEventListener("online", sync); document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); }); setInterval(() => { if (!document.hidden) sync(); }, 10000);
+const phoneScreen = initPhoneScreen({ enqueue: item => add(item), getSnapshot: () => get("snap", null), getPending: () => get("queue", []).concat(get("sent", [])) });
+initPhoneCall({ enqueueChat: item => add(item), getSnapshot: snapshot });
+draw(); sync(); navigator.serviceWorker?.register("sw.js");

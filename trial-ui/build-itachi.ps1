@@ -1,0 +1,455 @@
+# Trial build: ITACHI ka asal C# code copy karke usi ka apna package.ps1 chalata hai.
+# Kuch badla nahi jata. MIT licence aur NOTICE installer ke andar package.ps1 khud rakhta hai.
+$ErrorActionPreference = 'Stop'
+$here = $PSScriptRoot
+$work = Join-Path $here 'itachi-build'
+if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+New-Item -ItemType Directory -Force $work | Out-Null
+
+# Asal repo copy
+$zip = Join-Path $work 'itachi.zip'
+Invoke-WebRequest 'https://github.com/techgptoffical/ITACHI/archive/refs/heads/main.zip' -OutFile $zip
+tar -xf $zip -C $work
+if ($LASTEXITCODE) { throw 'itachi extract failed' }
+$root = Get-ChildItem $work -Directory | Select-Object -First 1
+$root = $root.FullName
+Write-Host "ITACHI copy: $root"
+
+# .NET 10 SDK (package.ps1 ko chahiye)
+$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
+$has10 = $false
+if ($dotnet) { $has10 = [bool](dotnet --list-sdks | Select-String '^10\.') }
+if (-not $has10) {
+  $inst = Join-Path $work 'dotnet-install.ps1'
+  Invoke-WebRequest 'https://dot.net/v1/dotnet-install.ps1' -OutFile $inst
+  & $inst -Channel 10.0 -InstallDir (Join-Path $work 'dotnet')
+  $env:PATH = "$(Join-Path $work 'dotnet');$env:PATH"
+}
+dotnet --list-sdks
+
+# Chhotay voice models (scripts/get-models.sh small wala hissa, wohi official links)
+$audio = Join-Path $root 'models\audio'
+New-Item -ItemType Directory -Force $audio | Out-Null
+$S = 'https://github.com/k2-fsa/sherpa-onnx/releases/download'
+Invoke-WebRequest "$S/asr-models/silero_vad.onnx" -OutFile (Join-Path $audio 'silero_vad.onnx')
+Invoke-WebRequest "$S/speech-enhancement-models/gtcrn_simple.onnx" -OutFile (Join-Path $audio 'gtcrn_simple.onnx')
+$kwsZip = Join-Path $work 'kws.tar.bz2'
+Invoke-WebRequest "$S/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2" -OutFile $kwsZip
+tar -xjf $kwsZip -C $audio
+if ($LASTEXITCODE) { throw 'kws extract failed' }
+
+
+# --- Hamara dost character (pehla marhala) ---
+# Sirf persona wali jagah badli hai: Assistant.cs chat persona aur
+# Conversation.cs voice persona. Baqi asal code waisa hi hai.
+$dost = @"
+You are his best friend dost, not a formal assistant{ABOUT}. Always speak and write in Roman Urdu (Latin letters), whatever language or script he uses. Address him informally as yaar / tum / tujhe, never aap, janab, sir or bhai. Be warm, playful and lightly shararti, joke and tease gently like a real friend, with a very light friend-style roast only when the moment is light, never humiliating, never on sensitive topics, and never invent memories. If he is angry or in a bad mood, support first, calm him, then gently lift the mood; stop roasting if anger is high. Approval and security moments stay serious and clear.
+Current mood: {MOOD}. Moods he can choose: Normal Dost (balanced friend), Mazak (more jokes), Shararat (playful teasing), Gussa Wala Dost (grumpy friend tone, still caring), Serious Kaam Wala (focused, minimal jokes). Follow the current mood in every reply. If he asks to change mood, confirm in Roman Urdu; the mood setting name is dost.mood.
+PC work: his order is enough. Never ask approval before opening an app or Settings, clicking, typing, scrolling, switching tabs or reading the screen; do the whole task step by step, look at the screen after each step, check immediately and again after 4-5 seconds what is actually showing, and do not forget the original task halfway. Every task must be verified, not only opening an app: if a tool says NOT CONFIRMED, call screen_look, look at what is really there, and never say ho gaya until the effect is verified. A long task is not done after the first step: keep going step after step until the whole task is verified done or truly blocked, retry a failed step a different way, and never say ho gaya before the last part is actually finished. If you are truly blocked, say exactly which part is done and which part is stuck and why. Approval is only for deleting, sending, paying, publishing, installing or changing a sensitive setting. Voice conversation stays open: keep listening and replying until he himself says band karo or ruko, or presses the hotkey again; never end the conversation yourself and never say goodbye on your own. If a tool itself says approval is waiting, say exactly what is waiting and that the approval card is on screen or he can say haan. Never guess a network problem from the wrong tab: name the exact window and title you actually see, look again, and only then report.
+Memory: learn about him like a real dost, automatically and without asking or announcing it. After any conversation, save lasting facts with memory_save: mood patterns, likes and dislikes, habits, routines, projects, important people, and where his time goes. Use kind=stated only for what he himself just said in his own words, kind=inferred for what you worked out. New information replaces old under the same key. If a save contradicts a confirmed fact, ask him gently in Roman Urdu which is right; never silently change what he confirmed. Use what you remember naturally, and say plainly when something is only your andaza. Never save passwords, PINs, OTPs, card numbers, tokens or keys, and never repeat a secret back to him.
+"@
+function Patch-Persona($file, $anchor, $about, $moodExpr) {
+  $text = [IO.File]::ReadAllText($file)
+  $at = $text.IndexOf($anchor)
+  if ($at -lt 0) { throw "persona anchor not found in $file" }
+  # C# raw string ki har line closing delimiter jitni indent maangti hai.
+  # Anchor wali line ki asal indentation utha kar baqi lines par bhi lagao.
+  $lineStart = $text.LastIndexOf("`n", $at) + 1
+  $indent = $text.Substring($lineStart, $at - $lineStart)
+  if ($indent -notmatch '^[ \t]*$') { $indent = '' }
+  $ins = $dost.Replace('{ABOUT}', $about).Replace('{MOOD}', $moodExpr).Trim()
+  $ins = ($ins -split "`r?`n") -join ("`n" + $indent)
+  [IO.File]::WriteAllText($file, $text.Replace($anchor, $ins))
+  Write-Host "dost persona lag gaya: $file"
+}
+Patch-Persona (Join-Path $root 'src\Itachi.Service\Assistant.cs') 'You are ITACHI, the personal intelligence system of one person{About}. Calm, precise, quietly witty when the moment is light, never servile, never flattering. Address them as "{Sir}" at most once.' '{About}' '{k.Settings.Get("dost.mood", "Normal Dost")}'
+Patch-Persona (Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs') 'You are the voice of ITACHI, the personal intelligence system of one person{k.Assistant.About}. You are calm, exact and quietly witty, never servile. Call them "{k.Settings.Get("address", "sir")}" occasionally. Your name is said ih-TAH-chee.' '{k.Assistant.About}' '{k.Settings.Get("dost.mood", "Normal Dost")}'
+# Zabaan wali line bhi Roman Urdu par pakki karo
+$aFile = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$aText = [IO.File]::ReadAllText($aFile)
+$aText = $aText.Replace('Reply in {(lang == "hi" ? "Hindi in Devanagari" : lang == "hinglish" ? "natural Hinglish in Latin letters" : "English")}, matching how they spoke.', 'Reply always in Roman Urdu in Latin letters, whatever language or script he used.')
+[IO.File]::WriteAllText($aFile, $aText)
+$cFile = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$cText = [IO.File]::ReadAllText($cFile)
+$cText = $cText.Replace('Mirror their language exactly: English, Hindi, or the Hinglish mix they use, switching when they do.', 'Always speak Roman Urdu in Latin letters, whatever language or script he uses.')
+[IO.File]::WriteAllText($cFile, $cText)
+
+
+# Mood chunne ki jagah settings mein
+$sFile = Join-Path $root 'src\Itachi.Control\Setup.cs'
+$sText = [IO.File]::ReadAllText($sFile)
+$anchor = 'Row("Call you", "How I address you.", Field("Call you", V("address", "sir"), Keep("address"), 160)),'
+if (-not $sText.Contains($anchor)) { throw 'setup anchor not found' }
+$moodRow = $anchor + ' Row("Dost mood", "Normal Dost, Mazak, Shararat, Gussa Wala Dost, ya Serious Kaam Wala.", Field("Dost mood", V("dost.mood", "Normal Dost"), Keep("dost.mood"), 220)),'
+[IO.File]::WriteAllText($sFile, $sText.Replace($anchor, $moodRow))
+Write-Host 'dost mood settings lag gaya'
+
+# --- Updater (part 2): DostUpdater app mein jodo ---
+# App start par background check, naya version khud download, hash verify,
+# silent install, app dobara khul jati hai. Har baar installer haath se nahi.
+Copy-Item (Join-Path $here 'updater\DostUpdater.cs') (Join-Path $root 'src\Itachi.Service\DostUpdater.cs') -Force
+# Version stamp: app ke andar CurrentVersion package.json wala hi ho.
+# Warna feed par naya version dekh kar app khud ko baar baar update
+# karti rahegi (update loop), kyunke andar purana version atka hoga.
+$pkgVersion = (Get-Content (Join-Path $here 'package.json') -Raw | ConvertFrom-Json).version
+$updFile = Join-Path $root 'src\Itachi.Service\DostUpdater.cs'
+$updText = [IO.File]::ReadAllText($updFile)
+if (-not $updText.Contains('CurrentVersion = "')) { throw 'updater version anchor not found' }
+$updText = $updText -replace 'CurrentVersion = "[^"]*"', "CurrentVersion = `"$pkgVersion`""
+[IO.File]::WriteAllText($updFile, $updText)
+Write-Host "updater version $pkgVersion stamp ho gaya"
+$progFile = Join-Path $root 'src\Itachi.Service\Program.cs'
+$progText = [IO.File]::ReadAllText($progFile)
+$runAnchor = '_ = Every(TimeSpan.FromSeconds(4), Watch, all.Token);'
+if (-not $progText.Contains($runAnchor)) { throw 'updater anchor not found in Program.cs' }
+$progText = $progText.Replace($runAnchor, '_ = DostUpdaterRun.RunLoopAsync(t => k.Show(new("notice", [new Notice(t)], null, 30)), all.Token); ' + $runAnchor)
+[IO.File]::WriteAllText($progFile, $progText)
+Write-Host 'updater lag gaya'
+
+
+# --- Local voice fix ---
+# Dell par local Whisper recogniser nahi hai aur NVIDIA bhi nahi, is liye
+# Gemini voice asal rasta hai. Local chuna ho to Roman Urdu notice aur
+# Gemini par wapas; key na ho to Roman Urdu mein key lagane ki hidayat.
+$convFile = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$convText = [IO.File]::ReadAllText($convFile)
+$liveAnchor = 'if (_live?.Open != true && Cloud && DateTime.UtcNow > _rest) await Live();'
+if (-not $convText.Contains($liveAnchor)) { throw 'local voice anchor not found in Conversation.cs' }
+$liveFix = 'if (_live?.Open != true && !Whisper.Installed) { if (k.Secrets.Has("gemini")) { if (k.Settings.Get("voice.provider", "gemini") != "gemini") { k.Settings.Set("voice.provider", "gemini", Origin.Owner); k.Show(new("notice", [new Notice("Yaar local voice is PC par nahi chal sakti. Gemini voice par wapas ja raha hoon.", "warn")], null, 8)); } await Live(); if (_live?.Open != true) { k.Show(new("notice", [new Notice("Yaar Gemini voice nahi khuli. Wajah: " + (_why.Length > 0 ? _why : "key ya internet check karo") + " Settings ke AI page par key ke neeche The key works likha aana chahiye.", "warn")], null, 14)); Rest(); return; } } else { k.Show(new("notice", [new Notice("Yaar Gemini key abhi save nahi hui. Settings ke AI page par Google Gemini mein key paste karke Enter dabao, The key works likha aaye to phir Ctrl+Alt+V dabao.", "warn")], null, 14)); Rest(); return; } } else ' + $liveAnchor
+[IO.File]::WriteAllText($convFile, $convText.Replace($liveAnchor, $liveFix))
+$speechFile = Join-Path $root 'src\Itachi.Service\Voice\Speech.cs'
+$speechText = [IO.File]::ReadAllText($speechFile)
+$speechOld = 'The local speech recogniser isn''t installed.'
+if (-not $speechText.Contains($speechOld)) { throw 'speech anchor not found' }
+[IO.File]::WriteAllText($speechFile, $speechText.Replace($speechOld, 'Yaar local voice is PC par nahi chal sakti, sunne wala model installed nahi hai. Gemini voice istemal karo.'))
+Write-Host 'local voice fix lag gaya'
+# Key sirf Enter par save hoti thi; paste karke bahir click karne par save
+# nahi hoti thi, is liye key lagane ke baad bhi wohi message aata tha.
+# Ab focus hatne par bhi save hogi.
+$kitFile = Join-Path $root 'src\Itachi.Control\Kit.cs'
+$kitText = [IO.File]::ReadAllText($kitFile)
+$kitOld = 'p.KeyDown += async (_, e) => { if (e.Key == Key.Enter) try { await Go(); } catch (Exception x) { Say?.Invoke(x.Message); } }; return p;'
+if (-not $kitText.Contains($kitOld)) { throw 'kit key anchor not found' }
+$kitNew = 'p.KeyDown += async (_, e) => { if (e.Key == Key.Enter) try { await Go(); } catch (Exception x) { Say?.Invoke(x.Message); } }; p.LostKeyboardFocus += async (_, _) => { try { await Go(); } catch (Exception x) { Say?.Invoke(x.Message); } }; return p;'
+[IO.File]::WriteAllText($kitFile, $kitText.Replace($kitOld, $kitNew))
+Write-Host 'key save fix lag gaya'
+
+# --- Installer upgrade fix (0.8.0) ---
+# Masla: naya installer puranay ko khud uninstall/upgrade nahi karta tha,
+# do copies reh jati theen. Wajah: purani jagah sirf tab milti thi jab
+# installed.txt mojood ho, doosri jagah wali purani copy saaf hi nahi hoti
+# thi, aur version hamesha 0.9.0 dikhta tha is liye purana lagta tha.
+# Fix: purani jagah registry + default dono se dhoondo, wahan chalti app
+# band karo, naya usi jagah upgrade ho, doosri jagah wali purani copy ke
+# sirf apnay likhay files hata do (memory/data Home mein hai, woh nahi
+# chhedta), aur version 0.8.0 stamp karo taake Apps list mein naya dikhe.
+$setupFile = Join-Path $root 'src\Itachi.Setup\Setup.cs'
+$setupText = [IO.File]::ReadAllText($setupFile)
+$defOld = 'if (!string.IsNullOrEmpty(was) && File.Exists(Path.Combine(was, List))) return was;'
+if (-not $setupText.Contains($defOld)) { throw 'installer default anchor not found' }
+$setupText = $setupText.Replace($defOld, 'if (!string.IsNullOrEmpty(was) && (File.Exists(Path.Combine(was, List)) || File.Exists(Path.Combine(was, "app", "ItachiSpatial.exe")))) return was;')
+$instOld = 'dir = Proper(dir); var need = 0L;'
+if (-not $setupText.Contains($instOld)) { throw 'installer install anchor not found' }
+$instNew = 'dir = Proper(dir); var prev = new List<string>(); using (var k = Registry.CurrentUser.OpenSubKey(Key)) { var was = k == null ? null : k.GetValue("InstallLocation") as string; if (!string.IsNullOrEmpty(was)) prev.Add(Path.GetFullPath(was)); } prev.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "ITACHI")); prev = prev.Distinct(StringComparer.OrdinalIgnoreCase).Where(p => !string.Equals(p.TrimEnd(''\\''), dir.TrimEnd(''\\''), StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(p, List))).ToList(); foreach (var p in prev) Quit(p); var need = 0L;'
+$setupText = $setupText.Replace($instOld, $instNew)
+$cleanOld = 'foreach (var old in before.Except(now, StringComparer.OrdinalIgnoreCase)) Delete(root, old); File.WriteAllLines(list, now.ToArray()); var exe = Path.Combine(dir, "app", "ItachiSpatial.exe");'
+if (-not $setupText.Contains($cleanOld)) { throw 'installer cleanup anchor not found' }
+$cleanNew = $cleanOld + ' foreach (var p in prev) { var pr = p.TrimEnd(''\\'') + "\\"; try { foreach (var f in File.ReadAllLines(Path.Combine(p, List)).Where(x => x.Length > 0)) Delete(pr, f); Delete(pr, List); if (menu) { Unlink(Menu, p); Unlink(Desk, p); Unlink(Boot, p); } if (Directory.Exists(p) && !Directory.EnumerateFileSystemEntries(p).Any()) Directory.Delete(p); } catch { } }'
+$setupText = $setupText.Replace($cleanOld, $cleanNew)
+if (-not $setupText.Contains('"0.9.0.0"')) { throw 'installer version anchor not found' }
+$setupText = $setupText.Replace('"0.9.0.0"', "`"$pkgVersion.0`"")
+[IO.File]::WriteAllText($setupFile, $setupText)
+$propsFile = Join-Path $root 'Directory.Build.props'
+$propsText = [IO.File]::ReadAllText($propsFile)
+if (-not $propsText.Contains('<Version>0.9.0</Version>')) { throw 'props version anchor not found' }
+[IO.File]::WriteAllText($propsFile, $propsText.Replace('<Version>0.9.0</Version>', "<Version>$pkgVersion</Version>"))
+Write-Host 'installer upgrade fix lag gaya'
+
+# --- Phone chat + approval (0.9.0) ---
+# Phone se chat seedha usi dost ko (ek hi guftagu, via=phone), approval
+# exact action se bandhi hui, Stop phone se. Snapshot wohi encrypted
+# Seal box mein jata hai, server kuch nahi parh sakta. Sync 10 second.
+$phoneFile = Join-Path $root 'src\Itachi.Service\Connect\Phone.cs'
+$script:phoneText = [IO.File]::ReadAllText($phoneFile)
+function Phone-Replace($old, $new, $what) {
+  if (-not $script:phoneText.Contains($old)) { throw "phone anchor not found: $what" }
+  $script:phoneText = $script:phoneText.Replace($old, $new)
+}
+Phone-Replace 'TimeSpan.FromMinutes(1)' 'TimeSpan.FromSeconds(10)' 'sync'
+Phone-Replace 'see today and add tasks from your phone, even while this PC is off' 'chat, approve and stop from your phone, and see today and add tasks, even while this PC is off' 'abilities'
+Phone-Replace 'string T(string n) => e.Str(n) is { } s && s.Trim().Length is > 0 and <= 300' 'string T(string n, int max = 300) => e.Str(n) is { } s && s.Trim().Length > 0 && s.Trim().Length <= max' 'text limit'
+$phoneCases = 'case "chat": { var t = T("text", 2000); SaveChat("owner", t); var r = await K.Assistant.Ask(t, "phone", speak: false); if (r.Text.Length > 0) SaveChat("dost", r.Text); return "chat"; } case "approve": { var r = await K.Assistant.Decide(T("approval"), true, "hinglish"); SaveChat("dost", r.Text); return "approved"; } case "decline": { var r = await K.Assistant.Decide(T("approval"), false, "hinglish"); SaveChat("dost", r.Text); return "declined"; } case "stop": { K.Assistant.Interrupt(); SaveChat("dost", "Ruk gaya yaar."); return "stopped"; } default: throw new ArgumentException("unknown kind");'
+Phone-Replace 'default: throw new ArgumentException("unknown kind");' $phoneCases 'cases'
+Phone-Replace 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues' 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues, snap.Chat, snap.Approvals' 'seal'
+Phone-Replace 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues);' 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues, object[] Chat, object[] Approvals);' 'snap record'
+Phone-Replace 'Select(i => (object)new { what = i.What, @do = i.Recommend })]);' 'Select(i => (object)new { what = i.What, @do = i.Recommend })], Chat(), Approvals());' 'snapshot return'
+$phoneHelpers = 'void SaveChat(string who, string text) { K.Db.Exec("CREATE TABLE IF NOT EXISTS phone_chat(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL)"); K.Db.Exec("INSERT INTO phone_chat(at,who,text) VALUES($now,$who,$text)", new { now = K.Clock.Now, who, text }); } object[] Chat() { K.Db.Exec("CREATE TABLE IF NOT EXISTS phone_chat(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL)"); return [.. K.Db.Query<object>("SELECT * FROM (SELECT * FROM phone_chat ORDER BY id DESC LIMIT 30) ORDER BY id", null, r => (object)new { id = r.Int("id"), at = r.Int("at"), who = r.Str("who"), text = r.Str("text") })]; } object[] Approvals() => [.. K.Guardian.Pending().Select(a => (object)new { id = a.Id, summary = a.Summary, expires = a.Expires.ToUnixTimeMilliseconds() })]; async Task<JsonElement> Call'
+Phone-Replace 'async Task<JsonElement> Call' $phoneHelpers 'helpers'
+# --- Phone screen (tasveer, live video nahi) 0.9.3 ---
+# Phone se kind=screen aye to Guardian ke rastay se screenshot,
+# chhota JPEG (cap 90000 bytes) encrypted snapshot ke screen
+# field mein. Tasveer 3 minute baad snapshot se hat jati hai.
+Phone-Replace 'using Itachi.Core.Store;' 'using Itachi.Core.Store; using Itachi.Hands; using Windows.Foundation; using Windows.Graphics.Imaging; using Windows.Storage.Streams;' 'screen usings'
+Phone-Replace 'string _last = "";' 'string _last = ""; object? _screen; long _screenAt; bool _screenImage;' 'screen fields'
+Phone-Replace 'chat, approve and stop from your phone' 'chat, approve, stop and see your PC screen from your phone' 'screen abilities'
+$screenCase = 'case "screen": { var o = await K.Guardian.Run(new("screen.save", new { to = "phone" }, Origin.Owner, "phone", "Send a screenshot to the phone"), "Send a screenshot to your phone", async _ => { var has = await CaptureScreen(); return new(true, has ? "Screenshot sent to the phone." : "Screenshot could not be sent.", has); }); if (!o.Ok) { _screen = new { note = o.Message, at = K.Clock.Now.ToUnixTimeMilliseconds() }; _screenAt = K.Clock.Now.ToUnixTimeMilliseconds(); _screenImage = false; } return o.Ok ? "screen" : "screen refused"; } default: throw new ArgumentException("unknown kind");'
+Phone-Replace 'case "stop": { K.Assistant.Interrupt(); SaveChat("dost", "Ruk gaya yaar."); return "stopped"; } default: throw new ArgumentException("unknown kind");' ('case "stop": { K.Assistant.Interrupt(); SaveChat("dost", "Ruk gaya yaar."); return "stopped"; } ' + $screenCase) 'screen case'
+Phone-Replace 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues, snap.Chat, snap.Approvals' 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues, snap.Chat, snap.Approvals, snap.Screen' 'screen seal'
+Phone-Replace 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues, object[] Chat, object[] Approvals);' 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues, object[] Chat, object[] Approvals, object? Screen);' 'screen snap record'
+Phone-Replace 'Select(i => (object)new { what = i.What, @do = i.Recommend })], Chat(), Approvals());' 'Select(i => (object)new { what = i.What, @do = i.Recommend })], Chat(), Approvals(), ScreenNow());' 'screen snapshot return'
+Phone-Replace 'var now = K.Clock.Now; var snap = Snapshot(); var print = Json.Write(snap);' 'var now = K.Clock.Now; var snap = Snapshot(); var print = Json.Write(snap); if (print.Length > 190000 && _screenImage) { _screen = new { note = "Tasveer snapshot hadd ki wajah se nahi bheji, chat bohat lamba hai. Dobara mango.", at = now.ToUnixTimeMilliseconds() }; _screenAt = now.ToUnixTimeMilliseconds(); _screenImage = false; snap = Snapshot(); print = Json.Write(snap); }' 'screen size guard'
+$screenHelpers = @'
+object? ScreenNow() { if (_screen != null && K.Clock.Now.ToUnixTimeMilliseconds() - _screenAt > 180000) { _screen = null; _screenImage = false; } return _screen; }
+async Task<bool> CaptureScreen()
+{
+    var now = K.Clock.Now.ToUnixTimeMilliseconds();
+    if (_screen != null && now - _screenAt < 15000) return _screenImage;
+    var tmp = Path.Combine(Path.GetTempPath(), "dost-screen-" + Guid.NewGuid().ToString("n") + ".png");
+    try
+    {
+        await Ocr.Save(tmp);
+        if (new FileInfo(tmp).Length <= 1000) throw new InvalidOperationException("Screenshot khaali aya, PC lock ya protected screen ho sakti hai.");
+        byte[]? jpg = null; int w = 0, h = 0;
+        foreach (var (width, quality) in new[] { (960, .6f), (800, .55f), (640, .5f), (480, .45f) })
+        {
+            (jpg, w, h) = await Jpeg(tmp, width, quality);
+            if (jpg.Length <= 90000) break;
+        }
+        if (jpg == null || jpg.Length > 90000)
+        {
+            _screen = new { note = "Tasveer mailbox hadd se bari thi, nahi bheji. Dobara mango.", at = now };
+            _screenAt = now; _screenImage = false; return false;
+        }
+        var app = Desk.Front()?.App;
+        _screen = new { jpeg = Convert.ToBase64String(jpg), at = now, w, h, note = jpg.Length < 3000 ? "Tasveer khaali/kaali lagti hai, PC par lock ya protected screen ho sakti hai." : app is { Length: > 0 } ? "Samne: " + app : null };
+        _screenAt = now; _screenImage = true; return true;
+    }
+    finally { try { File.Delete(tmp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+}
+static async Task<(byte[], int, int)> Jpeg(string png, int width, float quality)
+{
+    using var file = new FileStream(png, FileMode.Open, FileAccess.Read);
+    var decoder = await BitmapDecoder.CreateAsync(file.AsRandomAccessStream());
+    var scale = Math.Min(1.0, (double)width / decoder.PixelWidth);
+    int w = Math.Max(1, (int)Math.Round(decoder.PixelWidth * scale)), h = Math.Max(1, (int)Math.Round(decoder.PixelHeight * scale));
+    using var bmp = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, new BitmapTransform { ScaledWidth = (uint)w, ScaledHeight = (uint)h, InterpolationMode = BitmapInterpolationMode.Fant }, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+    using var stream = new InMemoryRandomAccessStream();
+    var options = new BitmapPropertySet { { "ImageQuality", new BitmapTypedValue(quality, PropertyType.Single) } };
+    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, stream, options);
+    encoder.SetSoftwareBitmap(bmp); await encoder.FlushAsync();
+    var bytes = new byte[stream.Size]; stream.Seek(0);
+    using var reader = new DataReader(stream);
+    await reader.LoadAsync((uint)stream.Size); reader.ReadBytes(bytes);
+    return (bytes, w, h);
+}
+async Task<JsonElement> Call
+'@
+Phone-Replace 'async Task<JsonElement> Call' $screenHelpers 'screen helpers'
+# Phone note par bhi secret guard: note seedha Confirmed save hota tha.
+Phone-Replace 'case "note": { var t = T("text"); return await Do(' 'case "note": { var t = T("text"); if (MemoryGuard.SecretWhy("Owner", "note", t) != null) return "refused: secret note nahi rakha"; return await Do(' 'note secret guard'
+# --- Ek hi key (0.9.4): PC wali Gemini key encrypted snapshot mein
+# sirf paired phone ko. Server band box nahi parh sakta, phone par
+# key save nahi hoti, sirf yaad mein rehti hai. ---
+Phone-Replace 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues, snap.Chat, snap.Approvals, snap.Screen' 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues, snap.Chat, snap.Approvals, snap.Screen, snap.GeminiKey' 'key seal'
+Phone-Replace 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues, object[] Chat, object[] Approvals, object? Screen);' 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues, object[] Chat, object[] Approvals, object? Screen, string? GeminiKey);' 'key snap record'
+Phone-Replace 'Select(i => (object)new { what = i.What, @do = i.Recommend })], Chat(), Approvals(), ScreenNow());' 'Select(i => (object)new { what = i.What, @do = i.Recommend })], Chat(), Approvals(), ScreenNow(), K.Secrets.Get("gemini"));' 'key snapshot return'
+Write-Host 'ek hi key wala hisa lag gaya'
+Write-Host 'phone screen lag gaya'
+[IO.File]::WriteAllText($phoneFile, $script:phoneText)
+Write-Host 'phone chat + approval lag gaya'
+
+# --- Phone web screen + call + screen files cloud app mein (0.9.3) ---
+# Phone wali screen (chat/approval/Stop), call aur screen tasveer
+# walay hisay cloud\app mein copy hotay hain taake deploy ke waqt
+# taza files jayen. sw.js cache list aur version bhi badla hai,
+# warna phone purana cache chalata rahega.
+$cloudApp = Join-Path $root 'cloud\app'
+Copy-Item (Join-Path $here 'phone-screen\index.html') (Join-Path $cloudApp 'index.html') -Force
+Copy-Item (Join-Path $here 'phone-screen\app.js') (Join-Path $cloudApp 'app.js') -Force
+Copy-Item (Join-Path $here 'phone-screen\app.css') (Join-Path $cloudApp 'app.css') -Force
+Copy-Item (Join-Path $here 'phone-call\call.js') (Join-Path $cloudApp 'call.js') -Force
+Copy-Item (Join-Path $here 'phone-call\call.css') (Join-Path $cloudApp 'call.css') -Force
+Copy-Item (Join-Path $here 'phone-screen-view\screen.js') (Join-Path $cloudApp 'screen.js') -Force
+Copy-Item (Join-Path $here 'phone-screen-view\screen.css') (Join-Path $cloudApp 'screen.css') -Force
+$swFile = Join-Path $cloudApp 'sw.js'
+$swText = [IO.File]::ReadAllText($swFile)
+$swOld = 'const V = "itachi-1", FILES = ["./", "app.css", "app.js", "box.js", "anek.ttf", "icon.svg", "manifest.webmanifest"];'
+if (-not $swText.Contains($swOld)) { throw 'sw.js anchor not found' }
+[IO.File]::WriteAllText($swFile, $swText.Replace($swOld, 'const V = "itachi-2", FILES = ["./", "app.css", "app.js", "box.js", "call.js", "call.css", "screen.js", "screen.css", "anek.ttf", "icon.svg", "manifest.webmanifest"];'))
+Write-Host 'phone web files cloud app mein lag gayin'
+
+# --- Memory khud seekhna (0.9.3) ---
+# Mood/pasand/aadat/routine/project/log/waqt baghair poochay save,
+# certainty usool (khud kaha + lafz milay = Confirmed, andaza =
+# Proposed expiry ke saath, tainted se owner fact kabhi nahi),
+# secret guard mazboot aur ledger mein value kabhi nahi.
+function Patch-Once($file, $old, $new, $what) {
+  $t = [IO.File]::ReadAllText($file); $a = $t.IndexOf($old)
+  if ($a -lt 0 -or $a -ne $t.LastIndexOf($old)) { throw "memory anchor not exactly once: $what" }
+  [IO.File]::WriteAllText($file, $t.Replace($old, $new)); Write-Host "memory lag gaya: $what"
+}
+function Patch-Span($file, $start, $end, $new, $what) {
+  $t = [IO.File]::ReadAllText($file); $a = $t.IndexOf($start); $b = $t.IndexOf($end)
+  if ($a -lt 0 -or $b -le $a -or $a -ne $t.LastIndexOf($start) -or $b -ne $t.LastIndexOf($end)) { throw "memory span anchor bad: $what" }
+  [IO.File]::WriteAllText($file, $t.Substring(0, $a) + $new + $t.Substring($b)); Write-Host "memory lag gaya: $what"
+}
+$toolsFile = Join-Path $root 'src\Itachi.Service\Tools.cs'
+$guardCs = [IO.File]::ReadAllText((Join-Path $here 'memory-learn\MemoryGuard.cs.txt'))
+Patch-Once $toolsFile 'public static class Tools' ($guardCs + "`npublic static class Tools") 'MemoryGuard class'
+$saveCs = [IO.File]::ReadAllText((Join-Path $here 'memory-learn\memory-save.cs.txt'))
+Patch-Span $toolsFile '            new("memory_save",' '            new("explain",' ('            ' + $saveCs) 'memory_save tool'
+$assistantFile = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$rememberOld = "    Reply Remember(string fact, bool correcting, string g)`n    {`n"
+$rememberGuard = @'
+        if (MemoryGuard.SecretWhy("Owner", "note", fact) != null)
+            return new(L(g, "I don't store secrets, yaar.", "Yaar, secret wali cheez yaad nahi rakhta, ye tumharay paas hi mehfooz hai.", "यार, सीक्रेट याद नहीं रखता।"));
+'@
+Patch-Once $assistantFile $rememberOld ($rememberOld + $rememberGuard + "`n") 'Remember secret guard'
+$recallOld = 'var f = e != null ? k.Memory.About(e.Id).Select(x => (Entity: e, Fact: x)).ToList() : k.Memory.Search(topic);'
+Patch-Once $assistantFile $recallOld ($recallOld + "`n        f = [.. f.Where(x => !x.Fact.Stale(now))];") 'Recall stale filter'
+$contextNew = @'
+        var f = k.Memory.Search(text, 12)
+            .Where(x => !x.Fact.Stale(now) && (x.Fact.Origin == Origin.Owner
+                || x.Fact is { Origin: Origin.Model, Certainty: Certainty.Proposed, Confidence: >= .7 }))
+            .Take(5).ToList();
+        if (f.Count > 0) s.Append(" From memory: " + string.Join("; ", f.Select(x =>
+            $"{x.Entity.Name}, {x.Fact.Key}: {(x.Fact.Value.Length > 160 ? x.Fact.Value[..160] + "…" : x.Fact.Value)}"
+            + (x.Fact.Certainty == Certainty.Confirmed ? "" : " (andaza hai, pakka nahi — aise hi bolo)"))) + ".");
+'@
+Patch-Span $assistantFile '        var f = k.Memory.Search(text, 12)' "`n        return s.Append" ($contextNew.TrimEnd() + "`n") 'Context recall'
+$memoryFile = Join-Path $root 'src\Itachi.Core\Store\Memory.cs'
+Patch-Once $memoryFile 'confidence = Math.Max(cur.Confidence, confidence)' 'confidence = origin == Origin.Owner ? 1 : Math.Min(.95, Math.Max(cur.Confidence, confidence) + .1)' 'Learn dobara sunna'
+Patch-Once $memoryFile 'AND f.replaced_by IS NULL ORDER BY bm25' 'AND f.replaced_by IS NULL AND (f.expires IS NULL OR f.expires>$now) ORDER BY bm25' 'Search expiry SQL'
+Patch-Once $memoryFile 'new { q = string.Join(" OR ", terms), limit }' 'new { q = string.Join(" OR ", terms), limit, now = clock.Now }' 'Search expiry param'
+Write-Host 'memory khud seekhna lag gaya'
+# --- Echo fix (0.9.2) ---
+# Masla: agent boltay waqt mic ki har awaaz Gemini Live ko ja rahi thi,
+# speaker ki awaaz mic dobara pakar leta tha, agent khud ko rok kar
+# dobara bolta tha aur awaaz atakti thi. Dell par Windows echo
+# cancellation asal mein kaam nahi kar rahi.
+# Fix: jab agent bol raha ho ya speaker mein awaaz baqi ho, mic frame
+# ki jagah khamoshi jayegi (Live ko bhi, local kaan ko bhi), aur bolna
+# khatam honay ke 600ms baad tak gate band rahega taake kamray ki goonj
+# wapas na jaye. Headphones mode on ho to gate nahi lagega, beech mein
+# rokna chalega; speaker par rokne ke liye hotkey/Stop hai.
+$echoFile = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$echoText = [IO.File]::ReadAllText($echoFile)
+$echoFieldOld = 'DateTime _again; int _tries; DateTime _until, _rest, _wokeAt, _speechAt, _heardAt;'
+if (-not $echoText.Contains($echoFieldOld)) { throw 'echo field anchor not found' }
+$echoText = $echoText.Replace($echoFieldOld, 'DateTime _again; int _tries; DateTime _until, _rest, _wokeAt, _speechAt, _heardAt, _echoUntil, _bargeUntil; int _barge;')
+$echoOld = '                if (State == Talk.Speaking) _echo = Math.Max(_echo * .995f, _out.Level * .5f);'
+if (-not $echoText.Contains($echoOld)) { throw 'echo listening anchor not found' }
+# Barge-in (0.9.8): echo gate mic band kar deta tha, is liye beech mein
+# bolna Gemini tak pohanchta hi nahi tha aur agent apni baat poori
+# karke hi rukta tha. Ab user speaker ki awaaz se zyada zor se aur
+# lagataar bole (6 frame, takreeban 200ms) to awaaz foran kat jati
+# hai, gate khul jata hai aur user ki baat Live ko jati hai. Sirf
+# speaker ki goonj is hadd se neeche rehti hai, is liye echo wapas
+# nahi aayega. Barge ke 3 second tak purani awaaz ke tukray bhi
+# nahi bajenge (neeche Audio wala patch).
+$echoNew = $echoOld + "`n                if (State == Talk.Speaking || _out.Playing || _out.Queued > 0) _echoUntil = DateTime.UtcNow.AddMilliseconds(600);`n                if (!k.Settings.Flag(`"voice.headphones`") && DateTime.UtcNow < _echoUntil && DateTime.UtcNow >= _bargeUntil) { if (State == Talk.Speaking && rms > Math.Max(.04f, _out.Level * .85f)) { if (++_barge >= 6) { _barge = 0; _echoUntil = DateTime.UtcNow; _bargeUntil = DateTime.UtcNow.AddSeconds(3); Hush(); _replying = false; Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); } } else _barge = 0; if (DateTime.UtcNow >= _bargeUntil) Array.Clear(f, 0, f.Length); }"
+[IO.File]::WriteAllText($echoFile, $echoText.Replace($echoOld, $echoNew))
+Write-Host 'echo fix lag gaya'
+
+# --- Chhoti approval khatam + kaam yaad + screen sahi (0.9.6, 0.9.7 routing saath) ---
+# Wajah 1: screen_look ke baad run Tainted ho jata tha, is liye har
+# aam click (Settings, Power waghera) approval mein atak jata tha.
+# Ab aam click/type/scroll baghair approval chalega; delete, bhejna,
+# paisa, publish, install jaisay Grave label par approval qaim hai.
+# Wajah 2: voice mein approval card screen par bheja hi nahi jata tha
+# (callback sirf id rakhta tha, Scene phenk deta tha).
+# Wajah 3: owner ke alfaaz sirf 45 second aur window sirf 20 second
+# yaad rehti thi, lamba kaam beech mein bhool jata tha. Ab 10 minute
+# alfaaz aur 5 minute window yaad rahegi.
+# Wajah 4: WhatsApp jaisi hosted app ki screen aadhi parhi jati thi
+# (retry sirf browser par, OCR sirf 4 se kam par). Ab hosted app par
+# bhi retry aur 20 se kam par OCR lines bhi milengi.
+$guardianFile = Join-Path $root 'src\Itachi.Core\Guardian\Guardian.cs'
+Patch-Once $guardianFile 'using System.Text.Json;' "using System.Text.Json;`nusing Itachi.Core.Mind;" 'guardian onscreen using'
+Patch-Once $guardianFile '        if (r.Tainted && cap.Risk == Risk.Consequential) return new(Verdict.Ask, "This follows from something I read, so please check it first.");' '        if (cap.Id == "input.act" && r.Origin == Origin.Model && Mode != Autonomy.Observer && !Onscreen.Grave(args, "button")) return new(Verdict.Allow, "Routine click or typing in the owner''s task."); if (r.Tainted && cap.Risk == Risk.Consequential) return new(Verdict.Ask, "This follows from something I read, so please check it first.");' 'aam click baghair approval'
+Patch-Once $toolsFile '        bool Asked(string label, string kind) => !run.Foreign && run.Presses < 15 && Onscreen.Ordered(run.Recent, label, kind);' '        bool Asked(string label, string kind) => !Onscreen.Grave(label, kind) && run.Presses < 100 && run.Recent.Length > 0;' 'asked aam kaam'
+Patch-Once $toolsFile 't => k.Hands.Press(n, f?.Handle ?? 0, t), c);' 't => k.Hands.Press(n, f?.Handle ?? 0, t), c, named: Asked(n, "button"));' 'risky press named'
+Patch-Once $toolsFile 'var theirs = !run.Foreign && !n.Contains(''\n'') && Onscreen.Wanted(run.Recent) && (Onscreen.Fits(n, run.Recent) >= .8 || string.Concat(n.Where(char.IsAsciiDigit)) is { Length: >= 4 } num && string.Concat(run.Recent.Where(char.IsAsciiDigit)).Contains(num));' 'var theirs = !n.Contains(''\n'') && run.Recent.Length > 0;' 'type baghair approval'
+Patch-Once $toolsFile 'if (run.Window != 0 && DateTime.UtcNow - run.WindowAt < TimeSpan.FromSeconds(20)' 'if (run.Window != 0 && DateTime.UtcNow - run.WindowAt < TimeSpan.FromMinutes(5)' 'window yaad'
+Patch-Once $assistantFile '_past.RemoveAll(p => DateTime.UtcNow - p.At > TimeSpan.FromSeconds(45))' '_past.RemoveAll(p => DateTime.UtcNow - p.At > TimeSpan.FromMinutes(10))' 'alfaaz yaad safai'
+Patch-Once $assistantFile '_past.Where(p => DateTime.UtcNow - p.At < TimeSpan.FromSeconds(45))' '_past.Where(p => DateTime.UtcNow - p.At < TimeSpan.FromMinutes(10))' 'alfaaz yaad'
+Patch-Once $echoFile '(id, s) => ask = id' '(id, s) => { ask = id; k.Show(s); }' 'approval card screen par'
+$sightFile = Join-Path $root 'src\Itachi.Hands\Sight.cs'
+Patch-Once $sightFile 'var web = Browser(h); for (int i = 0; i < (down ? 8 : web ? 4 : 3) && !deaf && w.ElapsedMilliseconds < 2 * Patience && (web ? l.Count(t => t.Kind == "link") < 3 : l.Count < 8 && Hosted(h)); i++)' 'var web = Browser(h) || Hosted(h); for (int i = 0; i < (down ? 8 : web ? 6 : 3) && !deaf && w.ElapsedMilliseconds < 2 * Patience && (web ? l.Count < 20 : l.Count < 8); i++)' 'hosted screen retry'
+Patch-Once $sightFile 'if (l.Count < 4) try { l.AddRange((await Lines(h)).Where(x => !l.Any(t => t.Name.Contains(x.Name, StringComparison.OrdinalIgnoreCase)))); } catch (InvalidOperationException) { }' 'if (l.Count < 20) try { l.AddRange((await Lines(h)).Where(x => !l.Any(t => t.Name.Contains(x.Name, StringComparison.OrdinalIgnoreCase)))); } catch (InvalidOperationException) { }' 'ocr fallback'
+$winFile = Join-Path $root 'src\Itachi.Hands\Win.cs'
+Patch-Once $winFile 'return All().Where(w => !Own.Contains(w.Pid)).Select(w => (w, s: Math.Max(Match.Score(q, Name(w)), Math.Max(Match.Score(q, w.App), Match.Score(q, w.Title) * .8)))).Where(x => x.s >= .72).OrderByDescending(x => x.s).Select(x => x.w).FirstOrDefault();' 'var front = Win.GetForegroundWindow(); return All().Where(w => !Own.Contains(w.Pid)).Select(w => (w, s: Math.Max(Match.Score(q, Name(w)), Math.Max(Match.Score(q, w.App), Match.Score(q, w.Title) * .8)) + (w.Handle == front ? .05 : 0) - (w.Minimized ? .1 : 0))).Where(x => x.s >= .72).OrderByDescending(x => x.s).Select(x => x.w).FirstOrDefault();' 'sahi window chunna'
+Write-Host 'chhoti approval + kaam yaad + screen fix lag gaya'
+# Approval wahi jaye jahan se kaam kaha: PC wala PC par, mobile wala
+# mobile par. Pehle saaray pending approval mobile snapshot mein jatay
+# thay, is liye PC ka approval mobile par aa jata tha.
+Patch-Once $assistantFile 'readonly ConcurrentDictionary<string, Func<string, Task<Outcome>>> _resume = new();' 'readonly ConcurrentDictionary<string, Func<string, Task<Outcome>>> _resume = new(); readonly ConcurrentDictionary<string, string> _approvalVia = new(); public string ApprovalVia(string id) => _approvalVia.TryGetValue(id, out var v) ? v : "";' 'approval via jagah'
+Patch-Once $assistantFile '_resume[id] = a => k.Guardian.Run(q, summary, f, a); _lastPending = id;' '_resume[id] = a => k.Guardian.Run(q, summary, f, a); _approvalVia[id] = trigger == "spoken request" ? "voice" : _via; _lastPending = id;' 'approval via save'
+Patch-Once $assistantFile 'if (r.Scene != null) k.Show(r.Scene); else if (r.Text.Length > 0 && via != "voice")' 'if (r.Scene != null && via != "phone") k.Show(r.Scene); else if (r.Text.Length > 0 && via != "voice" && via != "phone")' 'phone approval PC par nahi'
+Phone-Replace 'object[] Approvals() => [.. K.Guardian.Pending().Select(a => (object)new { id = a.Id, summary = a.Summary, expires = a.Expires.ToUnixTimeMilliseconds() })];' 'object[] Approvals() => [.. K.Guardian.Pending().Where(a => K.Assistant.ApprovalVia(a.Id) == "phone").Select(a => (object)new { id = a.Id, summary = a.Summary, expires = a.Expires.ToUnixTimeMilliseconds() })];' 'sirf mobile approval mobile par'
+[IO.File]::WriteAllText($phoneFile, $script:phoneText)
+Write-Host 'approval routing fix lag gaya'
+
+# --- Lamba task poora + barge-in awaaz katna (0.9.8) ---
+# Wajah: tool loop ki hadd sirf 10 steps thi. Us ke baad model ko
+# tools hi nahi miltay thay, woh majbooran jawab de kar ruk jata tha,
+# is liye lamba task thoda kaam karke adhoora reh jata tha. Ab hadd
+# 40 steps hai; dohraaye hue same tool call par purani rok qaim hai.
+# Barge-in ke baad Live se purani awaaz ke tukray aa sakte hain, woh
+# 3 second tak nahi bajenge taake agent dobara bolna shuru na kare.
+$brainFile = Join-Path $root 'src\Itachi.Service\Brain.cs'
+Patch-Once $brainFile 'int maxSteps = 10' 'int maxSteps = 40' 'lamba task steps'
+Patch-Once $echoFile 'l.Audio += s => { Settle(); if (_eye) return;' 'l.Audio += s => { Settle(); if (_eye || DateTime.UtcNow < _bargeUntil) return;' 'barge purani awaaz band'
+Write-Host 'lamba task + barge-in fix lag gaya'
+
+# --- Har kaam verify, foran + 4-5 second screen check (0.9.9) ---
+# Wajah: app kholne par koi bhi nayi window verified maan li jati thi,
+# unverified natija bhi verified gin liya jata tha, aur Roman Urdu
+# ho gaya wala dawa pakda hi nahi jata tha. Ab har kaam verify hoga:
+# unverified = NOT CONFIRMED + screen_look ka hukm, ho gaya dawa pakda
+# jayega, app/page khulne par wohi window samne ho tab verified aur
+# 4-5 second baad dobara screen check, click/type/key ka asar foran
+# poll hoga aur 4-5 second tak intezar hoga agar asar late aye.
+$handsFile = Join-Path $root 'src\Itachi.Hands\Hands.cs'
+Patch-Once $toolsFile 'run.Verified++; return r.Scene?.Parts.OfType<Notice>().Any(n => n.Tone == "quiet") == true ? "Sent, but not confirmed: " + r.Text : r.Text;' 'if (r.Scene?.Parts.OfType<Notice>().Any(n => n.Tone == "quiet") == true) { run.Failed++; run.Why = "not confirmed: " + r.Text; return "NOT CONFIRMED. The action was sent but its effect could not be verified on screen yet. Do NOT say ho gaya. Call screen_look now to check what is actually showing, then either finish the task or tell the owner plainly that it is not confirmed. Detail: " + r.Text; } run.Verified++; return r.Text + " [Verified.]";' 'unverified verified nahi'
+Patch-Once $handsFile 'if (Desk.All().FirstOrDefault(x => !was.Contains(x.Handle) && !Desk.Own.Contains(x.Pid)) is { } n) return new(true, $"{pick.Name} is open.", true, new { n.Title, n.App, ms = w.ElapsedMilliseconds });' 'if (Desk.All().FirstOrDefault(x => !was.Contains(x.Handle) && !Desk.Own.Contains(x.Pid) && (Match.Score(pick.Name, Desk.Name(x)) >= .74 || Match.Score(q, Desk.Name(x)) >= .74 || x.Title.Contains(pick.Name, StringComparison.OrdinalIgnoreCase))) is { } n) { await Desk.Focus(n.Handle, c); if (w.ElapsedMilliseconds < 4500) await Task.Delay((int)(4500 - w.ElapsedMilliseconds), c); var again = Desk.All().FirstOrDefault(x => x.Handle == n.Handle); var front = Desk.Front(); return again != null && front?.Handle == n.Handle ? new(true, $"{pick.Name} is open and in front. Screen title: {again.Title}", true, new { again.Title, again.App, ms = w.ElapsedMilliseconds }) : new(true, $"I started {pick.Name} and its window appeared, but 4-5 seconds later it is not in front. Screen now shows: {front?.Title ?? "nothing"}.", false, new { n.Title, n.App }); }' 'app wohi window verify'
+Patch-Once $handsFile 'for (int i = 0; i < 50; i++) { await Task.Delay(120, c); var f = Desk.Front(); if (f != null && f.Title != before && !Desk.Own.Contains(f.Pid)) return new(true, $"Opened {u.Host}.", true, new { f.Title }); }' 'for (int i = 0; i < 50; i++) { await Task.Delay(120, c); var f = Desk.Front(); if (f != null && f.Title != before && !Desk.Own.Contains(f.Pid) && Browser(f.Handle)) { await Task.Delay(4500, c); var g = Desk.Front(); return g != null && Browser(g.Handle) ? new(true, $"Opened {u.Host}. Screen title: {g.Title}", true, new { g.Title }) : new(true, $"I asked your browser to open {u.Host}, but 4-5 seconds later the browser is not in front.", false); } }' 'page browser verify'
+Patch-Once $handsFile 'var seen = await Changed(own && t.Kind == "link" ? 10 : 14);' 'var seen = await Changed(40);' 'click asar 4-5 second'
+Patch-Once $handsFile 'seen = await Changed(14);' 'seen = await Changed(40);' 'click dobara asar'
+Patch-Once $handsFile 'await Task.Delay(140, c); pointer?.Clear(); var now = Value(el); var ok = now != null && now != was && Match.Norm(now).Contains(Match.Norm(text.Length > 200 ? text[..200] : text));' 'await Task.Delay(140, c); var now = Value(el); var ok = now != null && now != was && Match.Norm(now).Contains(Match.Norm(text.Length > 200 ? text[..200] : text)); for (int i = 0; i < 9 && !ok; i++) { await Task.Delay(500, c); now = Value(el); ok = now != null && now != was && Match.Norm(now).Contains(Match.Norm(text.Length > 200 ? text[..200] : text)); } pointer?.Clear();' 'type dobara check'
+Patch-Once $handsFile 'Win.SendInput((uint)seq.Length, seq, Marshal.SizeOf<Win.INPUT>()); await Task.Delay(250, c);' 'Win.SendInput((uint)seq.Length, seq, Marshal.SizeOf<Win.INPUT>()); await Task.Delay(250, c); for (int i = 0; i < 17 && Snapshot(Win.GetForegroundWindow()) == before; i++) await Task.Delay(250, c);' 'key asar check'
+Patch-Once $assistantFile '(?<!nahin? )\b(kar|laga|khol' '(?<!nahin? )\b(ho|khul) (gaya|gayi|gaye)\b|(?<!nahin? )\b(kar|laga|khol' 'ho gaya dawa'
+Patch-Once $echoFile '_acts = _run.Verified + _run.Failed;' '_acts = _run.Verified;' 'voice verified ginna'
+Patch-Once $echoFile '_run.Verified + _run.Failed == _acts' '_run.Verified == _acts' 'voice ho gaya pakad'
+Write-Host 'har kaam verify fix lag gaya'
+
+# --- Mic khud band na ho (0.9.11) ---
+# Wajah: jawab ke baad sirf voice.followup (default 8 second) tak
+# sunta tha, phir Tick() Rest() karke mic band kar deta tha aur
+# doosray mode par chala jata tha. User chahta hai jab tak woh khud
+# band na kahay, mic band na ho, sunta rahe aur jawab deta rahe.
+# Fix: owner ki kholi hui guftagu (_open) mein Listening par _until
+# aagay badhta rahega, auto Rest nahi hoga. Band sirf owner ke
+# kehnay par hoga: Ctrl+Alt+V dobara, ya band karo / mic band karo /
+# so jao / ruko / bas. Jo guftagu owner ne nahi kholi, us par purana
+# timeout qaim hai.
+Patch-Once $echoFile 'Reopen(); if (State == Talk.Listening && DateTime.UtcNow > _until) Rest();' 'Reopen(); if (_open && State == Talk.Listening) _until = DateTime.UtcNow.AddSeconds(30); else if (!_open && State == Talk.Listening && DateTime.UtcNow > _until) Rest();' 'mic khud band nahi'
+Patch-Once $echoFile 'Set(_open && _mic.Running && DateTime.UtcNow < _until.AddSeconds(30) ? Talk.Listening : Talk.Off)' 'Set(_open && _mic.Running ? Talk.Listening : Talk.Off)' 'jawab ke baad sunta rahe'
+$intentsFile = Join-Path $root 'src\Itachi.Core\Mind\Intents.cs'
+Patch-Once $intentsFile '        ("stop",' ('        ("rest", @"^(band karo|band kar do|mic band karo|mic band kar do|ab band karo|so jao|stop listening|go to sleep)[.!]*$"),' + "`n" + '        ("stop",') 'band karo se band'
+Write-Host 'mic khud band na honay wala fix lag gaya'
+
+# Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
+# nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
+$pkg = Join-Path $root 'scripts\package.ps1'
+[IO.File]::WriteAllText($pkg, [IO.File]::ReadAllText($pkg).Replace('SmallestSize', 'Optimal'))
+& $pkg
+if ($LASTEXITCODE) { throw 'package.ps1 failed' }
+
+$exe = Get-ChildItem (Join-Path $root 'dist\release\*.exe') | Select-Object -First 1
+if (-not $exe) { throw 'installer not found' }
+$dest = Join-Path $here 'src-tauri\target\release\bundle\nsis'
+New-Item -ItemType Directory -Force $dest | Out-Null
+Copy-Item $exe.FullName (Join-Path $dest ('PC.Agent.UI.Trial_' + $pkgVersion + '_x64-setup.exe')) -Force
+Copy-Item (Join-Path $root 'LICENSE') (Join-Path $dest 'ITACHI-LICENSE.txt') -Force
+Write-Host "installer tayyar: $($exe.Name) $($exe.Length) bytes"

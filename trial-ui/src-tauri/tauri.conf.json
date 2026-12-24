@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    },
+    "windows": [
+      {
+        "center": false,
+        "fullscreen": false,
+        "height": 560,
+        "label": "main",
+        "minHeight": 300,
+        "minWidth": 700,
+        "resizable": false,
+        "title": "PC Agent UI Trial",
+        "url": "index.html",
+        "width": 1440,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "x": 0,
+        "y": 0,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": true
+      }
+    ],
+    "withGlobalTauri": true
+  },
+  "build": {
+    "frontendDist": "../src"
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "targets": [
+      "nsis"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "webviewInstallMode": {
+        "silent": true,
+        "type": "downloadBootstrapper"
+      }
+    }
+  },
+  "identifier": "com.abdulqudoos.pcagent.uitrial",
+  "mainBinaryName": "PC Agent UI Trial",
+  "productName": "PC Agent UI Trial",
+  "version": "0.3.0"
+}

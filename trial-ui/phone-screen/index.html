@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ur">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f11">
+<title>Dost</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="call.css">
+<link rel="stylesheet" href="screen.css">
+<main>
+  <p id="state" role="status"></p>
+  <section id="approvals" aria-label="Approval"></section>
+  <section id="callSection" aria-label="Call">
+  <div class="call-head">
+    <div id="callOrb" class="call-orb idle" aria-hidden="true"></div>
+    <div>
+      <h2>Dost se call</h2>
+      <p id="callStatus" role="status"></p>
+    </div>
+  </div>
+  <p class="call-note">Call phone se seedhi hogi. PC ka kaam call se seedha nahi hota, woh chat aur approval se hoga. Call ka transcript khatam honay par PC ko jayega, wohi chat mein.</p>
+  <div id="callLog" aria-live="polite"></div>
+  <button id="callBtn" type="button">Call shuru karo</button>
+  <p id="callKeyState"></p>
+  <div class="call-opts">
+    <label><input id="callHeadphones" type="checkbox"> Headphones hain, beech mein tok sakoon</label>
+    <label>Mood
+      <select id="callMood">
+        <option>Normal Dost</option>
+        <option>Mazak</option>
+        <option>Shararat</option>
+        <option>Gussa Wala Dost</option>
+        <option>Serious Kaam Wala</option>
+      </select>
+    </label>
+  </div>
+</section>
+<section id="chatWrap" aria-label="Chat">
+    <h2>Chat</h2>
+    <div id="chat"></div>
+  </section>
+<section id="screenSection" aria-label="PC screen">
+  <h2>PC screen</h2>
+  <p class="screen-note">Tasveer sirf tumhare mangne par banti hai, khud bakhud kabhi nahi. Ye live video nahi hai, har tasveer ke liye dobara mangna hoga aur 10-20 second lag sakte hain.</p>
+  <button id="screenBtn" type="button">Screen dikhao</button>
+  <p id="screenStatus" role="status"></p>
+  <p id="screenBadge" class="screen-badge" hidden></p>
+  <div id="screenWrap" hidden><canvas id="screenCanvas"></canvas></div>
+  <p id="screenNote"></p>
+  <button id="screenZoom" type="button" hidden>Bari karo</button>
+</section>
+  <h1 id="lead"></h1>
+  <p id="why"></p>
+  <p id="act"></p>
+  <ol id="next"></ol>
+  <section id="issues" aria-label="Needs attention"></section>
+  <section id="waiting" aria-label="Waiting for the PC"></section>
+</main>
+<div id="dock">
+  <button id="stopBtn" type="button">■ Stop</button>
+  <form id="chatSay">
+    <label for="chatText">Dost ko likho</label>
+    <div><input id="chatText" autocomplete="off" enterkeyhint="send" maxlength="2000" placeholder="Yaar..."><button>Bhejo</button></div>
+  </form>
+  <form id="say">
+    <label for="text">Add a task or a note</label>
+    <div><input id="text" autocomplete="off" enterkeyhint="send" maxlength="300"><button>Add</button></div>
+    <fieldset><legend>Kind</legend><label><input type="radio" name="kind" value="task" checked>Task</label><label><input type="radio" name="kind" value="note">Remember</label></fieldset>
+  </form>
+</div>
+<script type="module" src="app.js"></script>
+</html>

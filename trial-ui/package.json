@@ -1,0 +1,14 @@
+{
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  },
+  "name": "pc-agent-ui-trial",
+  "private": true,
+  "scripts": {
+    "build": "powershell -ExecutionPolicy Bypass -File build-itachi.ps1",
+    "dev": "tauri dev",
+    "tauri": "tauri"
+  },
+  "type": "module",
+  "version": "0.9.11"
+}

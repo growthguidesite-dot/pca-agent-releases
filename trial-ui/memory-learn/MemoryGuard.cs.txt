@@ -1,0 +1,69 @@
+/// <summary>Memory mein secret kabhi nahi. Wajah ka code wapas aata hai,
+/// secret khud kabhi nahi — ledger/event mein sirf wajah jati hai.</summary>
+public static class MemoryGuard
+{
+    static readonly System.Text.RegularExpressions.Regex Label = new(
+        @"\b(password|passcode|passwd|pin|otp|cvv|cvc|api[\s_-]?key|access[\s_-]?token|auth[\s_-]?token|bearer|secret|private[\s_-]?key|seed[\s_-]?phrase|recovery[\s_-]?code)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    static readonly System.Text.RegularExpressions.Regex Token = new(
+        @"(sk-(proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})");
+    static readonly System.Text.RegularExpressions.Regex Iban = new(
+        @"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b");
+    static readonly System.Text.RegularExpressions.Regex Cardish = new(@"\b(?:\d[ -]?){12,18}\d\b");
+    static readonly System.Text.RegularExpressions.Regex LongRandom = new(
+        @"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9_+/=-]{24,}$");
+
+    static bool Luhn(string digits)
+    {
+        int s = 0; bool alt = false;
+        for (int i = digits.Length - 1; i >= 0; i--)
+        {
+            int d = digits[i] - '0';
+            if (alt) { d *= 2; if (d > 9) d -= 9; }
+            s += d; alt = !alt;
+        }
+        return s % 10 == 0;
+    }
+
+    /// <summary>null = save ho sakta hai; warna wajah ka chhota code.</summary>
+    public static string? SecretWhy(string about, string key, string value)
+    {
+        var text = $"{about} {key} {value}";
+        if (Token.IsMatch(text)) return "token";
+        if (Iban.IsMatch(text.ToUpperInvariant())) return "iban";
+        foreach (System.Text.RegularExpressions.Match m in Cardish.Matches(text))
+        {
+            var digits = new string(m.Value.Where(char.IsDigit).ToArray());
+            if (digits.Length is >= 13 and <= 19 && Luhn(digits)) return "card";
+        }
+        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"\b\d{12,19}\b")) return "long-number";
+        var label = Label.Match(text);
+        if (label.Success)
+        {
+            var rest = text[label.Index..][label.Length..];
+            // Label ke baad asal code/number ho to secret; sirf zikr
+            // ("password manager istemal karna chahiye") rukna nahi chahiye.
+            if (System.Text.RegularExpressions.Regex.IsMatch(rest, @"\d{3,}")
+                || System.Text.RegularExpressions.Regex.IsMatch(rest, @"[:=]\s*\S{4,}")
+                || Label.IsMatch(key.Trim()) && Label.Match(key.Trim()).Length == key.Trim().Length
+                || System.Text.RegularExpressions.Regex.IsMatch(rest, @"(\b(is|hai)\s+\S+|[:=]\s*\S+)",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                return "labelled-secret";
+        }
+        foreach (var tok in value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            if (LongRandom.IsMatch(tok.Trim('.', ',', ';', '"', '\''))) return "token-like";
+        return null;
+    }
+
+    /// <summary>User ke apnay lafzon mein value ke kitnay ahem lafz milay.
+    /// Model ke "stated" daway ka code-side saboot yehi hai.</summary>
+    public static double Overlap(string value, string ownerWords)
+    {
+        static HashSet<string> Words(string s) => [.. System.Text.RegularExpressions.Regex
+            .Split(s.ToLowerInvariant(), @"[^\p{L}\p{N}]+")
+            .Where(w => w.Length > 2 && w is not ("hai" or "mera" or "meri" or "the" or "and" or "karta" or "karti"))];
+        var v = Words(value); if (v.Count == 0) return 0;
+        var o = Words(ownerWords);
+        return (double)v.Count(o.Contains) / v.Count;
+    }
+}

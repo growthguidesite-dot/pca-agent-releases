@@ -1,0 +1,14 @@
+
+.screen-note{display:none}
+#screenStatus,#screenNote{color:var(--mist);margin-top:10px;overflow-wrap:anywhere}
+#screenNote:empty{display:none}
+#screenBtn{width:100%;margin-top:12px}
+.screen-badge{display:block;padding:10px 12px;margin-top:12px;font-weight:650;border:1px solid}
+.screen-badge.fresh{background:rgba(13,77,42,.4);color:var(--green);border-color:var(--green)}
+.screen-badge.old{background:rgba(62,42,8,.45);color:var(--amber);border-color:var(--amber)}
+#screenWrap{margin-top:12px;border:1px solid var(--line);overflow:hidden;background:#000;box-shadow:0 0 24px rgba(53,180,255,.2)}
+#screenWrap.zoom{overflow:auto;max-height:70dvh}
+#screenCanvas{display:block;width:100%;height:auto}
+#screenWrap.zoom #screenCanvas{width:220%;max-width:none}
+#screenSection.stale #screenCanvas{opacity:.55;filter:grayscale(.6)}
+#screenZoom{width:100%;margin-top:10px}
