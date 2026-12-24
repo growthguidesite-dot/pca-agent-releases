@@ -116,9 +116,9 @@ jobs:
             url = "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/$assetName"
             sha256 = (Get-FileHash $i.FullName -Algorithm SHA256).Hash.ToLower()
             notes = "PC Agent dost update $version"
-            files = @($info.files)
-            deltaFiles = @($info.deltaFiles)
-            deltaZip = "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/$($info.deltaZip)"
+            files = @($info.files | ForEach-Object { [ordered]@{ path = $_.path; sha256 = $_.sha256; size = $_.size; asset = "f-$($_.sha256)" } })
+            deltaFiles = @($info.deltaFiles | ForEach-Object { [ordered]@{ path = $_.path; sha256 = $_.sha256; size = $_.size; asset = $_.path } })
+            deltaZip = $info.deltaZip
             deltaZipSha256 = $info.deltaZipSha256
             deltaZipSize = $info.deltaZipSize
           }
