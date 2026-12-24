@@ -1,36 +1,38 @@
-// DostUpdater — pehla hissa (part 1): update check + download + verify + stage.
-// Ye file ITACHI base app ke Itachi.Service project mein jayegi.
-// Part 1 mein download ki hui file CHALAYI nahi jati. Sirf staging folder mein
-// rakhi jati hai aur pending.json marker banta hai. Lagana (apply) part 2 hai,
-// app restart par, user ki haan ke saath.
-//
-// Rasta: public releases repo ki manifest file. Private repo app baghair token
-// ke nahi parh sakti, aur token app ke andar rakhna mana hai.
-// Manifest: pc-agent-update.json  { version, url, sha256, notes }
+// DostUpdater — chhota update system (bari companies wala tareeqa).
+// Manifest mein har file ka SHA-256 hota hai. App apni files se mila kar
+// sirf badli hui files download karti hai, poora 94 MB installer nahi.
+// Lagane se pehle purani files ka backup banta hai; copy fail ho ya nayi
+// app na khulay to purana version khud wapas aa jata hai (rollback).
+// Manifest mein files na hon to purana rasta: poora installer.
 using System.Diagnostics;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Itachi.Service;
 
-public sealed record UpdateInfo(string Version, string Url, string Sha256, string Notes);
+public sealed record DeltaFile(string Path, string Sha256, long Size, string Asset);
+
+public sealed record UpdateInfo(string Version, string Url, string Sha256, string Notes,
+    List<DeltaFile>? Files = null);
 
 public static class DostUpdater
 {
-    // Public repo hai, is liye baghair login ke parhi ja sakti hai.
     public const string ManifestUrl =
         "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/pc-agent-update.json";
 
+    const string AssetBase =
+        "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/";
+
     public const string CurrentVersion = "0.9.0";
 
-    const long MaxBytes = 300L * 1024 * 1024; // is se bara update kabhi nahi
+    const long MaxBytes = 300L * 1024 * 1024;
 
     public static string StageDir(string version) => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PCAgent", "update", version);
 
-    /// <summary>"0.6.0" &gt; "0.5.0" hai to true. Ghalat format par false.</summary>
     public static bool IsNewer(string candidate, string current)
     {
         if (!Version.TryParse(candidate.Trim().TrimStart('v'), out var c)) return false;
@@ -43,7 +45,28 @@ public static class DostUpdater
         && u.Scheme == Uri.UriSchemeHttps
         && (u.Host == "github.com" || u.Host.EndsWith(".githubusercontent.com"));
 
-    /// <summary>Manifest parho. Naya version ho to info, warna null. Koi file download nahi hoti.</summary>
+    // Install jagah: app folder (BaseDirectory) ka parent.
+    public static string InstallDir =>
+        Directory.GetParent(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar))?.FullName
+        ?? AppContext.BaseDirectory;
+
+    // Manifest wala rasta install jagah ke andar hi hona chahiye.
+    static string? SafeLocalPath(string rel)
+    {
+        if (string.IsNullOrWhiteSpace(rel) || Path.IsPathRooted(rel)) return null;
+        var full = Path.GetFullPath(Path.Combine(InstallDir,
+            rel.Replace('/', Path.DirectorySeparatorChar)));
+        var root = Path.GetFullPath(InstallDir).TrimEnd(Path.DirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? full : null;
+    }
+
+    static async Task<string> HashOfAsync(string file, CancellationToken ct)
+    {
+        await using var fs = File.OpenRead(file);
+        return Convert.ToHexString(await SHA256.HashDataAsync(fs, ct)).ToLowerInvariant();
+    }
+
     public static async Task<UpdateInfo?> CheckAsync(string currentVersion, CancellationToken ct = default)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
@@ -51,20 +74,163 @@ public static class DostUpdater
         var json = await http.GetStringAsync(ManifestUrl, ct);
         using var doc = JsonDocument.Parse(json);
         var r = doc.RootElement;
+        List<DeltaFile>? files = null;
+        if (r.TryGetProperty("files", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            files = new List<DeltaFile>();
+            foreach (var f in arr.EnumerateArray())
+            {
+                var p = f.GetProperty("path").GetString() ?? "";
+                var h = (f.GetProperty("sha256").GetString() ?? "").ToLowerInvariant();
+                var size = f.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
+                var asset = f.TryGetProperty("asset", out var a) ? a.GetString() ?? "" : "";
+                if (SafeLocalPath(p) == null || h.Length != 64 || size < 0 || size > MaxBytes
+                    || asset.Length == 0 || asset.Contains('/') || asset.Contains('\\'))
+                    return null; // kharab manifest, update mat karo
+                files.Add(new DeltaFile(p, h, size, asset));
+            }
+            if (files.Count == 0) files = null;
+        }
         var info = new UpdateInfo(
             r.GetProperty("version").GetString() ?? "",
             r.GetProperty("url").GetString() ?? "",
             (r.GetProperty("sha256").GetString() ?? "").ToLowerInvariant(),
-            r.TryGetProperty("notes", out var n) ? n.GetString() ?? "" : "");
+            r.TryGetProperty("notes", out var n) ? n.GetString() ?? "" : "",
+            files);
         if (!SafeUrl(info.Url) || info.Sha256.Length != 64) return null;
         return IsNewer(info.Version, currentVersion) ? info : null;
     }
 
     /// <summary>
-    /// Update staging folder mein download karo, SHA-256 mila kar dekho,
-    /// sahi ho to pending.json marker banao. File chalayi NAHI jati.
-    /// Return: staged file ka path, ya null agar hash na mile.
+    /// Chhota update: sirf badli hui files download karo, hash milao,
+    /// backup bana kar lagao. Kamyab ho to app band hokar nayi khulti hai
+    /// (ye function wapas nahi aata). Fail ho to false, purana version
+    /// waisa hi chalta rehta hai.
     /// </summary>
+    public static async Task<bool> TryDeltaAsync(UpdateInfo info, Action<string> notice,
+        CancellationToken ct = default)
+    {
+        if (info.Files == null || info.Files.Count == 0) return false;
+        var changed = new List<DeltaFile>();
+        foreach (var f in info.Files)
+        {
+            var local = SafeLocalPath(f.Path)!;
+            if (!File.Exists(local) || await HashOfAsync(local, ct) != f.Sha256)
+                changed.Add(f);
+        }
+        long total = changed.Sum(f => f.Size);
+        if (changed.Count == 0)
+        {
+            notice($"Update {info.Version} ki saari files pehle se hain, kuch download nahi karna para.");
+            return false;
+        }
+        var sizeText = total < 1048576
+            ? $"{Math.Max(1, total / 1024)} KB"
+            : $"{total / 1048576.0:0.0} MB";
+        notice($"Chhota update {CurrentVersion} se {info.Version}: sirf {changed.Count} badli files, kul {sizeText}. Poora installer nahi aayega.");
+
+        var stage = Path.Combine(StageDir(info.Version), "files");
+        if (Directory.Exists(stage)) Directory.Delete(stage, true);
+        Directory.CreateDirectory(stage);
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("PCAgent-Updater");
+        long done = 0; var lastPct = -5;
+        foreach (var f in changed)
+        {
+            var url = AssetBase + Uri.EscapeDataString(f.Asset);
+            if (!SafeUrl(url)) return false;
+            var dst = Path.Combine(stage, f.Path.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!resp.IsSuccessStatusCode) return false;
+            await using (var src = await resp.Content.ReadAsStreamAsync(ct))
+            await using (var outFile = File.Create(dst))
+                await src.CopyToAsync(outFile, ct);
+            if (await HashOfAsync(dst, ct) != f.Sha256) return false; // kharab file, ruk jao
+            done += f.Size;
+            if (total > 0)
+            {
+                var pct = (int)(done * 100 / total);
+                if (pct >= lastPct + 10 || pct == 100)
+                {
+                    lastPct = pct;
+                    notice($"Chhota update download ho raha hai: {pct}% ({sizeText} mein se)");
+                }
+            }
+        }
+
+        // Apply helper: backup, copy, hash check, app kholo; kuch bhi
+        // fail ho to backup se purana version wapas (rollback).
+        var backup = Path.Combine(StageDir(info.Version), "backup");
+        var log = Path.Combine(StageDir(info.Version), "delta.log");
+        var spatial = Path.Combine(AppContext.BaseDirectory, "ItachiSpatial.exe");
+        var sb = new StringBuilder();
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine("Start-Sleep -Seconds 2");
+        sb.AppendLine($"$log = '{Ps(log)}'; $stage = '{Ps(stage)}'; $backup = '{Ps(backup)}'; $install = '{Ps(InstallDir)}'");
+        sb.AppendLine("$files = @(");
+        foreach (var f in changed)
+            sb.AppendLine($"  @{{ rel = '{Ps(f.Path.Replace('/', '\\'))}'; hash = '{f.Sha256}' }}");
+        sb.AppendLine(")");
+        sb.AppendLine(@"
+function Restore {
+  foreach ($f in $files) {
+    $dst = Join-Path $install $f.rel
+    $bak = Join-Path $backup $f.rel
+    if (Test-Path $bak) {
+      New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+      Copy-Item $bak $dst -Force
+    } elseif (Test-Path $dst) { Remove-Item $dst -Force }
+  }
+}
+Get-Process ItachiSpatial, Itachi.Service, Itachi.Control, Itachi.Cli -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 1
+try {
+  foreach ($f in $files) {
+    $dst = Join-Path $install $f.rel
+    if (Test-Path $dst) {
+      $bak = Join-Path $backup $f.rel
+      New-Item -ItemType Directory -Force (Split-Path $bak) | Out-Null
+      Copy-Item $dst $bak -Force
+    }
+  }
+  foreach ($f in $files) {
+    $dst = Join-Path $install $f.rel
+    New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+    Copy-Item (Join-Path $stage $f.rel) $dst -Force
+    $h = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLower()
+    if ($h -ne $f.hash) { throw ""hash mismatch $($f.rel)"" }
+  }
+  ""delta lag gaya"" | Out-File -Append $log
+} catch {
+  ""delta fail, rollback: $_"" | Out-File -Append $log
+  Restore
+}");
+        sb.AppendLine($"$spatial = '{Ps(spatial)}'");
+        sb.AppendLine(@"
+if (Test-Path $spatial) {
+  $p = Start-Process $spatial -PassThru
+  Start-Sleep -Seconds 8
+  if ($p.HasExited) {
+    ""nayi app na khuli, rollback"" | Out-File -Append $log
+    Restore
+    Start-Process $spatial
+  }
+}");
+        var helper = Path.Combine(StageDir(info.Version), "apply-delta.ps1");
+        await File.WriteAllTextAsync(helper, sb.ToString(), ct);
+        notice($"Chhota update {info.Version} download ho gaya ({sizeText}). Ab lag raha hai, app band hokar dobara khulegi. Fail hua to purana version {CurrentVersion} khud wapas aa jayega.");
+        await Task.Delay(TimeSpan.FromSeconds(3), ct);
+        Process.Start(new ProcessStartInfo("powershell.exe",
+            $"-ExecutionPolicy Bypass -WindowStyle Hidden -File \"{helper}\"")
+        { UseShellExecute = false, CreateNoWindow = true });
+        Environment.Exit(0);
+        return true;
+    }
+
+    static string Ps(string s) => s.Replace("'", "''");
+
+    /// <summary>Poora installer wala purana rasta (fallback).</summary>
     public static async Task<string?> DownloadAndStageAsync(UpdateInfo info, CancellationToken ct = default, Action<string>? progress = null)
     {
         if (!SafeUrl(info.Url)) return null;
@@ -89,7 +255,6 @@ public static class DostUpdater
                 total += read;
                 if (total > MaxBytes) { dst.Close(); File.Delete(tmp); return null; }
                 await dst.WriteAsync(buf.AsMemory(0, read), ct);
-                // Progress overlay par wazeh dikhe: har 5% par notice, version ke saath.
                 if (progress != null && size > 0)
                 {
                     var pct = (int)(total * 100 / size);
@@ -102,10 +267,8 @@ public static class DostUpdater
             }
         }
 
-        string hash;
-        await using (var fs = File.OpenRead(tmp))
-            hash = Convert.ToHexString(await SHA256.HashDataAsync(fs, ct)).ToLowerInvariant();
-        if (hash != info.Sha256) { File.Delete(tmp); return null; } // kharab/ghalat file phenk do
+        var hash = await HashOfAsync(tmp, ct);
+        if (hash != info.Sha256) { File.Delete(tmp); return null; }
 
         File.Move(tmp, file, overwrite: true);
         await File.WriteAllTextAsync(Path.Combine(dir, "pending.json"),
@@ -114,15 +277,10 @@ public static class DostUpdater
     }
 }
 
-// Part 2: app start par background check, naya version mile to download,
-// hash verify, notice, phir silent install aur app dobara khul jati hai.
-// User ko har baar installer haath se nahi lagana parta.
 public static class DostUpdaterRun
 {
     public static async Task RunLoopAsync(Action<string> notice, CancellationToken ct = default)
     {
-        // Update ho gaya ya nahi, ye pata chale: version badla ho to
-        // app khulte hi overlay par saaf notice aaye.
         try
         {
             var dir = Path.Combine(Environment.GetFolderPath(
@@ -135,7 +293,7 @@ public static class DostUpdaterRun
                 notice($"Yaar update ho gaya hai. Ab version {DostUpdater.CurrentVersion} chal raha hai, pehle {last} tha.");
             await File.WriteAllTextAsync(mark, DostUpdater.CurrentVersion, ct);
         }
-        catch { /* notice na bhi aaye to update check nahi rukna chahiye */ }
+        catch { }
         try { await Task.Delay(TimeSpan.FromSeconds(10), ct); } catch { return; }
         while (!ct.IsCancellationRequested)
         {
@@ -144,20 +302,28 @@ public static class DostUpdaterRun
                 var info = await DostUpdater.CheckAsync(DostUpdater.CurrentVersion, ct);
                 if (info != null)
                 {
-                    notice($"Yaar naya update aa gaya hai: {DostUpdater.CurrentVersion} se {info.Version}. Download shuru kar raha hoon, progress yahin dikhega.");
-                    var staged = await DostUpdater.DownloadAndStageAsync(info, ct, notice);
-                    if (staged != null)
+                    // Pehle chhota update; woh na ho sakay to poora installer.
+                    var deltaOk = false;
+                    try { deltaOk = await DostUpdater.TryDeltaAsync(info, notice, ct); }
+                    catch (OperationCanceledException) { return; }
+                    catch { deltaOk = false; }
+                    if (!deltaOk)
                     {
-                        notice($"Update {info.Version} download ho gaya, 100%. Ab lag raha hai, app band hokar dobara khulegi aur naya version {info.Version} hoga.");
-                        await Task.Delay(TimeSpan.FromSeconds(5), ct);
-                        Apply(staged);
-                        return;
+                        notice($"Yaar naya update aa gaya hai: {DostUpdater.CurrentVersion} se {info.Version}. Download shuru kar raha hoon, progress yahin dikhega.");
+                        var staged = await DostUpdater.DownloadAndStageAsync(info, ct, notice);
+                        if (staged != null)
+                        {
+                            notice($"Update {info.Version} download ho gaya, 100%. Ab lag raha hai, app band hokar dobara khulegi aur naya version {info.Version} hoga.");
+                            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                            Apply(staged);
+                            return;
+                        }
+                        notice($"Update {info.Version} download theek nahi hua. Abhi version {DostUpdater.CurrentVersion} hi chal raha hai, thodi der baad phir koshish karunga.");
                     }
-                    notice($"Update {info.Version} download theek nahi hua. Abhi version {DostUpdater.CurrentVersion} hi chal raha hai, thodi der baad phir koshish karunga.");
                 }
             }
             catch (OperationCanceledException) { return; }
-            catch { /* internet na ho to khamoshi, agli baar phir check */ }
+            catch { }
             try { await Task.Delay(TimeSpan.FromMinutes(30), ct); } catch { return; }
         }
     }
@@ -166,15 +332,9 @@ public static class DostUpdaterRun
     {
         if (!installer.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
         var spatial = Path.Combine(AppContext.BaseDirectory, "ItachiSpatial.exe");
-        // Install jagah wohi jahan app ab hai: app folder ka parent.
-        var installDir = Directory.GetParent(
-            AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar))?.FullName
-            ?? AppContext.BaseDirectory;
+        var installDir = DostUpdater.InstallDir;
         var helper = Path.Combine(Path.GetDirectoryName(installer)!, "apply-update.cmd");
         var log = Path.Combine(Path.GetDirectoryName(installer)!, "update.log");
-        // Poora path helper ke andar likho. Pehle cmd ko teen quoted
-        // hisay diye jatay thay, cmd un ki quoting tor deta tha, is liye
-        // notice aata tha lekin installer chalta hi nahi tha.
         File.WriteAllText(helper,
             "@echo off\r\n"
             + "timeout /t 2 /nobreak >nul\r\n"
@@ -187,9 +347,6 @@ public static class DostUpdaterRun
             + "del \"%~f0\"\r\n");
         Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{helper}\"")
         { UseShellExecute = false, CreateNoWindow = true });
-        // App khud band ho taake files khul jayen aur installer lag sakay.
-        // Helper 2 second ruk kar installer chalata hai, phir app
-        // dobara khol deta hai.
         Environment.Exit(0);
     }
 }
