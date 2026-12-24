@@ -339,15 +339,20 @@ if (-not $echoText.Contains($echoFieldOld)) { throw 'echo field anchor not found
 $echoText = $echoText.Replace($echoFieldOld, 'DateTime _again; int _tries; DateTime _until, _rest, _wokeAt, _speechAt, _heardAt, _echoUntil, _bargeUntil; int _barge;')
 $echoOld = '                if (State == Talk.Speaking) _echo = Math.Max(_echo * .995f, _out.Level * .5f);'
 if (-not $echoText.Contains($echoOld)) { throw 'echo listening anchor not found' }
-# Barge-in (0.9.8): echo gate mic band kar deta tha, is liye beech mein
-# bolna Gemini tak pohanchta hi nahi tha aur agent apni baat poori
-# karke hi rukta tha. Ab user speaker ki awaaz se zyada zor se aur
-# lagataar bole (6 frame, takreeban 200ms) to awaaz foran kat jati
-# hai, gate khul jata hai aur user ki baat Live ko jati hai. Sirf
-# speaker ki goonj is hadd se neeche rehti hai, is liye echo wapas
-# nahi aayega. Barge ke 3 second tak purani awaaz ke tukray bhi
-# nahi bajenge (neeche Audio wala patch).
-$echoNew = $echoOld + "`n                if (State == Talk.Speaking || _out.Playing || _out.Queued > 0) _echoUntil = DateTime.UtcNow.AddMilliseconds(600);`n                if (!k.Settings.Flag(`"voice.headphones`") && DateTime.UtcNow < _echoUntil && DateTime.UtcNow >= _bargeUntil) { if (State == Talk.Speaking && rms > Math.Max(.04f, _out.Level * .85f)) { if (++_barge >= 6) { _barge = 0; _echoUntil = DateTime.UtcNow; _bargeUntil = DateTime.UtcNow.AddSeconds(3); Hush(); _replying = false; Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); } } else _barge = 0; if (DateTime.UtcNow >= _bargeUntil) Array.Clear(f, 0, f.Length); }"
+# Barge-in (0.9.8, hadd theek 0.9.15): echo gate mic band kar deta
+# tha, is liye beech mein bolna Gemini tak pohanchta hi nahi tha aur
+# agent apni baat poori karke hi rukta tha. Purani hadd (rms kam se
+# kam .04 aur speaker level ka 85%, lagataar 6 frame) aam awaaz se
+# oopar thi: speaker ki awaaz mic tak aatay aatay bohat kam ho jati
+# hai, lekin user ki aam awaaz bhi .04 rms tak nahi pohanchti, is
+# liye barge kabhi trigger hi nahi hota tha. Ab hadd .022 rms ya
+# speaker level ka 38% hai aur 4 frame (takreeban 128ms) kaafi hain;
+# ek khamosh frame par gintee zero nahi hoti, sirf ek kam hoti hai,
+# taake bolnay ke darmiyan ke chhotay waqfay barge na torain. Awaaz
+# baj rahi ho to State Speaking na bhi ho tab bhi barge chalega.
+# Barge ke 3 second tak purani awaaz ke tukray bhi nahi bajenge
+# (neeche Audio wala patch).
+$echoNew = $echoOld + "`n                if (State == Talk.Speaking || _out.Playing || _out.Queued > 0) _echoUntil = DateTime.UtcNow.AddMilliseconds(600);`n                if (!k.Settings.Flag(`"voice.headphones`") && DateTime.UtcNow < _echoUntil && DateTime.UtcNow >= _bargeUntil) { if ((State == Talk.Speaking || _out.Playing || _out.Queued > 0) && rms > Math.Max(.022f, _out.Level * .38f)) { if (++_barge >= 4) { _barge = 0; _echoUntil = DateTime.UtcNow; _bargeUntil = DateTime.UtcNow.AddSeconds(3); Hush(); _replying = false; Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); } } else if (_barge > 0) _barge--; if (DateTime.UtcNow >= _bargeUntil) Array.Clear(f, 0, f.Length); }"
 [IO.File]::WriteAllText($echoFile, $echoText.Replace($echoOld, $echoNew))
 Write-Host 'echo fix lag gaya'
 
