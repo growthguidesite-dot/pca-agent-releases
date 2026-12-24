@@ -480,10 +480,11 @@ $webMethods = @'
     }
 }
 '@
-Patch-Once $researchFile "}
-
-/// <summary>
-/// Long work done by several passes" ($webMethods + "`n/// <summary>`n/// Long work done by several passes") 'web search + ranking methods'
+$rText = [IO.File]::ReadAllText($researchFile)
+$rPat = '\}\s*/// <summary>\s*/// Long work done by several passes'
+if ([regex]::Matches($rText, $rPat).Count -ne 1) { throw 'research methods anchor not exactly once' }
+[IO.File]::WriteAllText($researchFile, [regex]::Replace($rText, $rPat, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $webMethods + "`n/// <summary>`n/// Long work done by several passes" }))
+Write-Host 'research lag gaya: web search + ranking methods'
 $webGather = @'
         var web = (await Task.WhenAll(qs.Select(q => Try(Feeds.WebSearch(q, c), "web search")))).SelectMany(x => x).DistinctBy(x => x.Url).OrderByDescending(x => x.Weight).Take(14).ToList();
         // Read the pages themselves where the site allows it; a headline alone is weak evidence.
