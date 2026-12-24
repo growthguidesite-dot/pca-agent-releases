@@ -43,6 +43,33 @@ jobs:
           $h = (Get-FileHash $i.FullName -Algorithm SHA256).Hash.ToLower()
           "$h  $($i.Name)" | Out-File -Encoding ascii "trial-ui/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt"
           Write-Host "installer $($i.Name) $($i.Length) bytes sha256 $h"
+      - name: Chhota update tayyar karo (sirf badli files)
+        shell: pwsh
+        run: |
+          $stage = Get-ChildItem "trial-ui/itachi-build" -Directory | ForEach-Object { Join-Path $_.FullName "dist\stage" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $stage) { throw "stage folder not found, delta nahi ban sakta" }
+          $deltaDir = "trial-ui/src-tauri/target/release/bundle/nsis/delta"
+          New-Item -ItemType Directory -Force $deltaDir | Out-Null
+          $files = @()
+          foreach ($f in Get-ChildItem $stage -Recurse -File) {
+            $rel = $f.FullName.Substring($stage.Length + 1) -replace '\\', '/'
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            $asset = "f-$h"
+            Copy-Item $f.FullName (Join-Path $deltaDir $asset) -Force
+            $files += [ordered]@{ path = $rel; sha256 = $h; size = $f.Length; asset = $asset }
+          }
+          $files | ConvertTo-Json -Depth 4 | Out-File -Encoding utf8 "trial-ui/src-tauri/target/release/bundle/nsis/delta-files.json"
+          $kul = ($files | Measure-Object size -Sum).Sum
+          Write-Host "delta: $($files.Count) files, kul $([math]::Round($kul/1MB,1)) MB. App sirf badli files download karegi."
+          try {
+            $purana = Invoke-RestMethod "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/pc-agent-update.json"
+            if ($purana.files) {
+              $puraneHash = @{}; foreach ($x in $purana.files) { $puraneHash[$x.path] = $x.sha256 }
+              $badli = $files | Where-Object { $puraneHash[$_.path] -ne $_.sha256 }
+              $badliSize = ($badli | Measure-Object size -Sum).Sum
+              Write-Host "DELTA SABOOT: pichlay version se $($badli.Count) files badli, download sirf $([math]::Round($badliSize/1KB)) KB ($badliSize bytes), poora installer nahi."
+            } else { Write-Host "DELTA SABOOT: pichlay manifest mein files nahi thay, ye pehla delta version hai. Agla update sirf badli files ka hoga." }
+          } catch { Write-Host "purana manifest nahi mila: $_" }
       - name: Generate pc-agent-update.json (updater manifest)
         shell: pwsh
         run: |
@@ -50,15 +77,27 @@ jobs:
           if (-not $i) { throw "trial installer not found" }
           $version = (Get-Content "trial-ui/package.json" -Raw | ConvertFrom-Json).version
           $assetName = $i.Name -replace ' ', '.'
+          $deltaFiles = Get-Content "trial-ui/src-tauri/target/release/bundle/nsis/delta-files.json" -Raw | ConvertFrom-Json
           $manifest = [ordered]@{
             version = $version
             url = "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/$assetName"
             sha256 = (Get-FileHash $i.FullName -Algorithm SHA256).Hash.ToLower()
             notes = "PC Agent dost update $version"
+            files = $deltaFiles
           }
-          $manifest | ConvertTo-Json |
+          $manifest | ConvertTo-Json -Depth 5 |
             Out-File -Encoding utf8 "trial-ui/src-tauri/target/release/bundle/nsis/pc-agent-update.json"
-          Get-Content "trial-ui/src-tauri/target/release/bundle/nsis/pc-agent-update.json"
+          Write-Host "manifest tayyar: version $version, $($deltaFiles.Count) files"
+      - name: Publish delta files to public update feed (dost-update)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dost-update
+          name: PC Agent Dost Update
+          body: "Auto updater feed. App yahan se naya version khud leti hai."
+          make_latest: false
+          prerelease: true
+          files: |
+            trial-ui/src-tauri/target/release/bundle/nsis/delta/*
       - name: Publish installer to public update feed (dost-update)
         uses: softprops/action-gh-release@v2
         with:
