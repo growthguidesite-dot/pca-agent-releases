@@ -43,33 +43,66 @@ jobs:
           $h = (Get-FileHash $i.FullName -Algorithm SHA256).Hash.ToLower()
           "$h  $($i.Name)" | Out-File -Encoding ascii "trial-ui/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt"
           Write-Host "installer $($i.Name) $($i.Length) bytes sha256 $h"
-      - name: Chhota update tayyar karo (sirf badli files)
+      - name: Delta ek zip mein tayyar karo (sirf badli files)
         shell: pwsh
         run: |
           $stage = Get-ChildItem "trial-ui/itachi-build" -Directory | ForEach-Object { Join-Path $_.FullName "dist\stage" } | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $stage) { throw "stage folder not found, delta nahi ban sakta" }
-          $deltaDir = "trial-ui/src-tauri/target/release/bundle/nsis/delta"
-          New-Item -ItemType Directory -Force $deltaDir | Out-Null
+          Write-Host "stage folder: $stage"
+          $version = (Get-Content "trial-ui/package.json" -Raw | ConvertFrom-Json).version
+          $outDir = "trial-ui/src-tauri/target/release/bundle/nsis"
+          $zipName = "delta-$version.zip"
+          $zipPath = Join-Path $outDir $zipName
           $files = @()
           foreach ($f in Get-ChildItem $stage -Recurse -File) {
-            $rel = $f.FullName.Substring($stage.Length + 1) -replace '\\', '/'
+            $rel = $f.FullName.Substring($stage.Length + 1) -replace '\\','/'
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
-            $asset = "f-$h"
-            Copy-Item $f.FullName (Join-Path $deltaDir $asset) -Force
-            $files += [ordered]@{ path = $rel; sha256 = $h; size = $f.Length; asset = $asset }
+            $files += [ordered]@{ path = $rel; sha256 = $h; size = $f.Length }
           }
-          $files | ConvertTo-Json -Depth 4 | Out-File -Encoding utf8 "trial-ui/src-tauri/target/release/bundle/nsis/delta-files.json"
-          $kul = ($files | Measure-Object size -Sum).Sum
-          Write-Host "delta: $($files.Count) files, kul $([math]::Round($kul/1MB,1)) MB. App sirf badli files download karegi."
+          $badli = @($files)
           try {
             $purana = Invoke-RestMethod "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/pc-agent-update.json"
-            if ($purana.files) {
-              $puraneHash = @{}; foreach ($x in $purana.files) { $puraneHash[$x.path] = $x.sha256 }
-              $badli = $files | Where-Object { $puraneHash[$_.path] -ne $_.sha256 }
-              $badliSize = ($badli | Measure-Object size -Sum).Sum
-              Write-Host "DELTA SABOOT: pichlay version se $($badli.Count) files badli, download sirf $([math]::Round($badliSize/1KB)) KB ($badliSize bytes), poora installer nahi."
-            } else { Write-Host "DELTA SABOOT: pichlay manifest mein files nahi thay, ye pehla delta version hai. Agla update sirf badli files ka hoga." }
-          } catch { Write-Host "purana manifest nahi mila: $_" }
+            $puraniFiles = if ($purana.files) { $purana.files } elseif ($purana.deltaFiles) { $purana.deltaFiles } else { $null }
+            if ($puraniFiles) {
+              $puraneHash = @{}; foreach ($x in $puraniFiles) { $puraneHash[$x.path] = $x.sha256 }
+              $badli = @($files | Where-Object { $puraneHash[$_.path] -ne $_.sha256 })
+              Write-Host "DELTA SABOOT: pichlay version se $($badli.Count) files badli, sirf yehi $zipName mein jayengi."
+            } else {
+              Write-Host "DELTA SABOOT: pichlay manifest mein files nahi thay, saari files $zipName mein jayengi."
+            }
+          } catch {
+            Write-Host "purana manifest nahi mila, saari files delta zip mein jayengi: $_"
+          }
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          if ($badli.Count -gt 0) {
+            $zipStage = Join-Path $env:RUNNER_TEMP "delta-stage"
+            if (Test-Path $zipStage) { Remove-Item $zipStage -Recurse -Force }
+            New-Item -ItemType Directory -Force $zipStage | Out-Null
+            foreach ($x in $badli) {
+              $src = Join-Path $stage ($x.path -replace '/', '\')
+              $dst = Join-Path $zipStage ($x.path -replace '/', '\')
+              New-Item -ItemType Directory -Force (Split-Path $dst -Parent) | Out-Null
+              Copy-Item $src $dst -Force
+            }
+            Compress-Archive -Path (Join-Path $zipStage "*") -DestinationPath $zipPath -Force
+          } else {
+            $khali = Join-Path $env:RUNNER_TEMP "delta-khali"
+            if (Test-Path $khali) { Remove-Item $khali -Recurse -Force }
+            New-Item -ItemType Directory -Force $khali | Out-Null
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [IO.Compression.ZipFile]::CreateFromDirectory($khali, $zipPath)
+          }
+          $zip = Get-Item $zipPath
+          $zipHash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+          $info = [ordered]@{
+            files = @($files)
+            deltaFiles = @($badli)
+            deltaZip = $zipName
+            deltaZipSha256 = $zipHash
+            deltaZipSize = $zip.Length
+          }
+          $info | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 (Join-Path $outDir "delta-info.json")
+          Write-Host "delta zip tayyar: $zipName, $($badli.Count) badli files, $($zip.Length) bytes, sha256 $zipHash"
       - name: Generate pc-agent-update.json (updater manifest)
         shell: pwsh
         run: |
@@ -77,18 +110,22 @@ jobs:
           if (-not $i) { throw "trial installer not found" }
           $version = (Get-Content "trial-ui/package.json" -Raw | ConvertFrom-Json).version
           $assetName = $i.Name -replace ' ', '.'
-          $deltaFiles = Get-Content "trial-ui/src-tauri/target/release/bundle/nsis/delta-files.json" -Raw | ConvertFrom-Json
+          $info = Get-Content "trial-ui/src-tauri/target/release/bundle/nsis/delta-info.json" -Raw | ConvertFrom-Json
           $manifest = [ordered]@{
             version = $version
             url = "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/$assetName"
             sha256 = (Get-FileHash $i.FullName -Algorithm SHA256).Hash.ToLower()
             notes = "PC Agent dost update $version"
-            files = $deltaFiles
+            files = @($info.files)
+            deltaFiles = @($info.deltaFiles)
+            deltaZip = "https://github.com/growthguidesite-dot/pca-agent-releases/releases/download/dost-update/$($info.deltaZip)"
+            deltaZipSha256 = $info.deltaZipSha256
+            deltaZipSize = $info.deltaZipSize
           }
           $manifest | ConvertTo-Json -Depth 5 |
             Out-File -Encoding utf8 "trial-ui/src-tauri/target/release/bundle/nsis/pc-agent-update.json"
-          Write-Host "manifest tayyar: version $version, $($deltaFiles.Count) files"
-      - name: Publish delta files to public update feed (dost-update)
+          Write-Host "manifest tayyar: version $version, $(@($info.files).Count) files, delta zip $($info.deltaZip) ($($info.deltaZipSize) bytes, $(@($info.deltaFiles).Count) badli files)"
+      - name: Publish delta zip to public update feed (dost-update)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: dost-update
@@ -97,7 +134,7 @@ jobs:
           make_latest: false
           prerelease: true
           files: |
-            trial-ui/src-tauri/target/release/bundle/nsis/delta/*
+            trial-ui/src-tauri/target/release/bundle/nsis/delta-*.zip
       - name: Publish installer to public update feed (dost-update)
         uses: softprops/action-gh-release@v2
         with:
