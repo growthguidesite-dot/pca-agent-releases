@@ -5,6 +5,7 @@
 // app na khulay to purana version khud wapas aa jata hai (rollback).
 // Manifest mein files na hon to purana rasta: poora installer.
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -15,7 +16,8 @@ namespace Itachi.Service;
 public sealed record DeltaFile(string Path, string Sha256, long Size, string Asset);
 
 public sealed record UpdateInfo(string Version, string Url, string Sha256, string Notes,
-    List<DeltaFile>? Files = null);
+    List<DeltaFile>? Files = null, string? DeltaZip = null,
+    string? DeltaZipSha256 = null, long DeltaZipSize = 0);
 
 public static class DostUpdater
 {
@@ -74,8 +76,24 @@ public static class DostUpdater
         var json = await http.GetStringAsync(ManifestUrl, ct);
         using var doc = JsonDocument.Parse(json);
         var r = doc.RootElement;
+        // Naya tareeqa: deltaFiles + ek deltaZip (333 alag upload se
+        // GitHub secondary rate limit aata tha). Purana "files" bhi chalta
+        // hai taake darmiyan wala version na rukay. Purani app deltaFiles
+        // ko nahi samajhti, woh saaf poora installer le legi.
+        var deltaZip = r.TryGetProperty("deltaZip", out var dz)
+            ? dz.GetString() : null;
+        var deltaZipSha = r.TryGetProperty("deltaZipSha256", out var dzs)
+            ? (dzs.GetString() ?? "").ToLowerInvariant() : null;
+        var deltaZipSize = r.TryGetProperty("deltaZipSize", out var dzsz)
+            ? dzsz.GetInt64() : 0;
+        if (deltaZip != null && (deltaZip.Length == 0
+            || deltaZip.Contains('/') || deltaZip.Contains('\\')
+            || deltaZipSha == null || deltaZipSha.Length != 64
+            || deltaZipSize < 0 || deltaZipSize > MaxBytes))
+            return null; // kharab manifest, update mat karo
         List<DeltaFile>? files = null;
-        if (r.TryGetProperty("files", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        var filesProp = deltaZip != null ? "deltaFiles" : "files";
+        if (r.TryGetProperty(filesProp, out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
             files = new List<DeltaFile>();
             foreach (var f in arr.EnumerateArray())
@@ -84,19 +102,25 @@ public static class DostUpdater
                 var h = (f.GetProperty("sha256").GetString() ?? "").ToLowerInvariant();
                 var size = f.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
                 var asset = f.TryGetProperty("asset", out var a) ? a.GetString() ?? "" : "";
+                // Zip mein asset entry ka rasta hai (path jaisa); puranay
+                // tareeqay mein asset alag file ka naam hai, slash nahi.
+                var assetOk = deltaZip != null
+                    ? asset == p && SafeLocalPath(asset) != null
+                    : asset.Length > 0 && !asset.Contains('/') && !asset.Contains('\\');
                 if (SafeLocalPath(p) == null || h.Length != 64 || size < 0 || size > MaxBytes
-                    || asset.Length == 0 || asset.Contains('/') || asset.Contains('\\'))
+                    || !assetOk)
                     return null; // kharab manifest, update mat karo
                 files.Add(new DeltaFile(p, h, size, asset));
             }
             if (files.Count == 0) files = null;
         }
+        if (deltaZip != null && files == null) return null;
         var info = new UpdateInfo(
             r.GetProperty("version").GetString() ?? "",
             r.GetProperty("url").GetString() ?? "",
             (r.GetProperty("sha256").GetString() ?? "").ToLowerInvariant(),
             r.TryGetProperty("notes", out var n) ? n.GetString() ?? "" : "",
-            files);
+            files, deltaZip, deltaZipSha, deltaZipSize);
         if (!SafeUrl(info.Url) || info.Sha256.Length != 64) return null;
         return IsNewer(info.Version, currentVersion) ? info : null;
     }
@@ -134,27 +158,63 @@ public static class DostUpdater
         Directory.CreateDirectory(stage);
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("PCAgent-Updater");
-        long done = 0; var lastPct = -5;
-        foreach (var f in changed)
+        if (info.DeltaZip != null)
         {
-            var url = AssetBase + Uri.EscapeDataString(f.Asset);
-            if (!SafeUrl(url)) return false;
-            var dst = Path.Combine(stage, f.Path.Replace('/', Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
-            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            // Ek hi zip download; andar se sirf badli files nikalo.
+            var zipUrl = AssetBase + Uri.EscapeDataString(info.DeltaZip);
+            if (!SafeUrl(zipUrl)) return false;
+            var zipPath = Path.Combine(StageDir(info.Version), "delta.zip");
+            using var resp = await http.GetAsync(zipUrl,
+                HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode) return false;
+            if (resp.Content.Headers.ContentLength is > MaxBytes) return false;
             await using (var src = await resp.Content.ReadAsStreamAsync(ct))
-            await using (var outFile = File.Create(dst))
+            await using (var outFile = File.Create(zipPath))
                 await src.CopyToAsync(outFile, ct);
-            if (await HashOfAsync(dst, ct) != f.Sha256) return false; // kharab file, ruk jao
-            done += f.Size;
-            if (total > 0)
+            if (await HashOfAsync(zipPath, ct) != info.DeltaZipSha256)
+                return false; // kharab zip, ruk jao
+            using var zip = ZipFile.OpenRead(zipPath);
+            foreach (var f in changed)
             {
-                var pct = (int)(done * 100 / total);
-                if (pct >= lastPct + 10 || pct == 100)
+                // Sirf wohi entry jo manifest ke path se bilkul mile;
+                // zip ke andar ke ajnabi raste kabhi bahir nahi nikaltay.
+                var entry = zip.Entries.FirstOrDefault(e =>
+                    e.FullName.Replace('\\', '/') == f.Path);
+                if (entry == null || entry.Length != f.Size) return false;
+                var dst = Path.Combine(stage,
+                    f.Path.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+                await using (var src = entry.Open())
+                await using (var outFile = File.Create(dst))
+                    await src.CopyToAsync(outFile, ct);
+                if (await HashOfAsync(dst, ct) != f.Sha256) return false;
+            }
+            notice($"Chhota update download ho gaya: {changed.Count} badli files ek zip se.");
+        }
+        else
+        {
+            long done = 0; var lastPct = -5;
+            foreach (var f in changed)
+            {
+                var url = AssetBase + Uri.EscapeDataString(f.Asset);
+                if (!SafeUrl(url)) return false;
+                var dst = Path.Combine(stage, f.Path.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+                using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (!resp.IsSuccessStatusCode) return false;
+                await using (var src = await resp.Content.ReadAsStreamAsync(ct))
+                await using (var outFile = File.Create(dst))
+                    await src.CopyToAsync(outFile, ct);
+                if (await HashOfAsync(dst, ct) != f.Sha256) return false; // kharab file, ruk jao
+                done += f.Size;
+                if (total > 0)
                 {
-                    lastPct = pct;
-                    notice($"Chhota update download ho raha hai: {pct}% ({sizeText} mein se)");
+                    var pct = (int)(done * 100 / total);
+                    if (pct >= lastPct + 10 || pct == 100)
+                    {
+                        lastPct = pct;
+                        notice($"Chhota update download ho raha hai: {pct}% ({sizeText} mein se)");
+                    }
                 }
             }
         }
