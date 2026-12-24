@@ -86,6 +86,12 @@ public static class DostUpdater
             ? (dzs.GetString() ?? "").ToLowerInvariant() : null;
         var deltaZipSize = r.TryGetProperty("deltaZipSize", out var dzsz)
             ? dzsz.GetInt64() : 0;
+        // deltaZip naam bhi ho sakta hai aur poora github link bhi.
+        if (deltaZip != null && deltaZip.StartsWith("https://"))
+        {
+            if (!SafeUrl(deltaZip)) return null;
+            deltaZip = Path.GetFileName(new Uri(deltaZip).AbsolutePath);
+        }
         if (deltaZip != null && (deltaZip.Length == 0
             || deltaZip.Contains('/') || deltaZip.Contains('\\')
             || deltaZipSha == null || deltaZipSha.Length != 64
@@ -102,6 +108,7 @@ public static class DostUpdater
                 var h = (f.GetProperty("sha256").GetString() ?? "").ToLowerInvariant();
                 var size = f.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
                 var asset = f.TryGetProperty("asset", out var a) ? a.GetString() ?? "" : "";
+                if (asset.Length == 0) asset = deltaZip != null ? p : "f-" + h;
                 // Zip mein asset entry ka rasta hai (path jaisa); puranay
                 // tareeqay mein asset alag file ka naam hai, slash nahi.
                 var assetOk = deltaZip != null
