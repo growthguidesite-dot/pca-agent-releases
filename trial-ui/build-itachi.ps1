@@ -706,6 +706,19 @@ Phone-Replace 'note = jpg.Length < 3000 ? "Tasveer khaali/kaali lagti hai, PC pa
 [IO.File]::WriteAllText($phoneFile, $script:phoneText)
 Write-Host 'phone live screen lag gaya'
 
+# --- Wapzen WhatsApp queue poller (0.9.21) ---
+# WhatsApp hukm Worker queue se uth kar usi dost ko (via=wapzen),
+# natija wapas WhatsApp. Hassas kaam PC par Guardian approval card
+# se guzrega. Code Connections page ke Wapzen dabay mein (Saved
+# nishan ke saath), value kabhi nahi dikhti.
+Copy-Item (Join-Path $here 'wapzen\WapzenPoll.cs') (Join-Path $root 'src\Itachi.Service\WapzenPoll.cs') -Force
+Patch-Once $svcProg '_ = Every(TimeSpan.FromSeconds(4), Watch, all.Token);' '_ = WapzenPoll.RunLoopAsync(k, all.Token); _ = Every(TimeSpan.FromSeconds(4), Watch, all.Token);' 'wapzen poller start'
+Patch-Once $svcProg 'or "github" or "cloud"))' 'or "github" or "cloud" or "wapzen.pc"))' 'wapzen secret allowlist'
+Patch-Once $svcProg '["gemini"] = k.Secrets.Has("gemini") }' '["gemini"] = k.Secrets.Has("gemini"), ["wapzen.pc"] = k.Secrets.Has("wapzen.pc") }' 'wapzen secret.has'
+Patch-Once $ctlProg 'Put(Head("GitHub"), Row("GitHub token", Nishan("github") + " Read-only fine-grained token kaafi hai.", Secret("github", async () => { await Go("Connections"); Say?.Invoke("GitHub token save ho gaya hai, check ho raha hai."); })));' 'Put(Head("GitHub"), Row("GitHub token", Nishan("github") + " Read-only fine-grained token kaafi hai.", Secret("github", async () => { await Go("Connections"); Say?.Invoke("GitHub token save ho gaya hai, check ho raha hai."); }))); Put(Head("Wapzen WhatsApp"), Text("WhatsApp se PC ko hukm dene ke liye wohi code yahan lagao jo Worker par PC_QUEUE_SECRET mein lagaya hai. Code save honay par Saved likha aayega, value kabhi nahi dikhegi.", 15, Mist), Row("Wapzen code", Nishan("wapzen.pc"), Secret("wapzen.pc", async () => { await Go("Connections"); Say?.Invoke("Wapzen code save ho gaya hai. Ab WhatsApp se hukm de kar test karo."); })));' 'wapzen saved dabba'
+Patch-Once $assistantFile 'if (!_resume.TryRemove(id, out var go)) return new(L(lang, "That approval is from before I restarted, so please ask me again.", "Main restart hua tha, please dobara boliye.", "मैं दोबारा शुरू हुआ था, कृपया फिर से कहिए।"));' 'if (!_resume.TryRemove(id, out var go)) return new(a.Summary.StartsWith("WhatsApp:") ? "Theek hai yaar, WhatsApp wala kaam queue mein chala gaya hai." : L(lang, "That approval is from before I restarted, so please ask me again.", "Main restart hua tha, please dobara boliye.", "मैं दोबारा शुरू हुआ था, कृपया फिर से कहिए।"));' 'wapzen approval jawab'
+Write-Host 'wapzen poller lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
