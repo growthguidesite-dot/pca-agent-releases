@@ -572,6 +572,23 @@ $gapLoop = @'
 Patch-Once $researchFile '        var file = Paths.In("research"' $gapLoop.TrimEnd() 'kami wala loop'
 Write-Host 'research improve lag gaya'
 
+
+# --- Google/GitHub save nishan (0.9.17) ---
+# Masla: ID/secret/token save ho bhi jata tha to page par koi nishan nahi
+# dikhta tha, dabba khali ho jata tha aur purani halat hi nazar aati thi,
+# is liye lagta tha save nahi hua. Google mein ID/secret ke baad Sign in
+# dabana bhi saaf nahi likha tha. Ab: Saved/Not saved nishan (value kabhi
+# nahi, sirf haan/na), saaf steps, aur ulta paste honay par saaf error.
+$svcProg = Join-Path $root 'src\Itachi.Service\Program.cs'
+Patch-Once $svcProg 'k.On("secret.import"' 'k.On("secret.has", _ => Task.FromResult<object?>(new Dictionary<string, bool> { ["google.client"] = k.Secrets.Has("google.client"), ["google.secret"] = k.Secrets.Has("google.secret"), ["google.refresh"] = k.Secrets.Has("google.refresh"), ["github"] = k.Secrets.Has("github"), ["gemini"] = k.Secrets.Has("gemini") })); k.On("secret.import"' 'secret.has handler'
+Patch-Once $svcProg 'if (string.IsNullOrWhiteSpace(a.Str("value"))) k.Secrets.Remove(n);' 'var val = (a.Str("value") ?? "").Trim(); if (n == "google.client" && val.StartsWith("GOCSPX-")) throw new ArgumentException("Yaar ye client secret hai, ID walay dabay mein lag gaya hai. Secret neechay walay dabay mein lagao."); if (n == "google.secret" && val.EndsWith(".apps.googleusercontent.com")) throw new ArgumentException("Yaar ye client ID hai, secret walay dabay mein lag gayi hai. ID oopar walay dabay mein lagao."); if (n == "google.client" && val.Length > 0 && !val.EndsWith(".apps.googleusercontent.com")) throw new ArgumentException("Yaar client ID aisi nahi lagti, woh .apps.googleusercontent.com par khatam hoti hai. Desktop app wala client banao aur us ki ID lagao."); if (string.IsNullOrWhiteSpace(a.Str("value"))) k.Secrets.Remove(n);' 'google ulta paste guard'
+$ctlProg = Join-Path $root 'src\Itachi.Control\Program.cs'
+Patch-Once $ctlProg 'var list = await Call("connectors");' 'var list = await Call("connectors"); var saved = await Call("secret.has"); string Nishan(string n) => saved.Bool(n) == true ? "Saved hai. Badalna ho to naya paste karke Enter dabao." : "Abhi save nahi hai. Paste karke Enter dabao, phir yahan Saved likha aayega.";' 'saved nishan fetch'
+Patch-Once $ctlProg 'Create a desktop OAuth client in your own Google Cloud project, then paste its ID and secret. It takes about ten minutes, once, and is free. Values are encrypted for your Windows account and never shown again.' 'Teen steps hain: 1) apnay Google Cloud project mein Desktop app wala OAuth client banao. 2) Us ki Client ID aur Client secret neechay lagao, har ek ke baad Enter dabao, Saved likha aana chahiye. 3) Phir Sign in to Google dabao aur browser mein ijazat do. Sirf ID/secret lagane se connect nahi hota, sign in lazmi hai. Values encrypted rehti hain aur dobara kabhi nahi dikhti.' 'google steps saaf'
+Patch-Once $ctlProg 'Row("Client ID", "Press Enter to save.", Secret("google.client")), Row("Client secret", null, Secret("google.secret"))' 'Row("Client ID", Nishan("google.client"), Secret("google.client", async () => { await Go("Connections"); Say?.Invoke("Client ID save ho gayi hai. Ab client secret lagao."); })), Row("Client secret", Nishan("google.secret"), Secret("google.secret", async () => { await Go("Connections"); Say?.Invoke("Client secret save ho gaya hai. Ab Sign in to Google dabao."); }))' 'google saved nishan'
+Patch-Once $ctlProg 'Row("GitHub token", "A fine-grained token with read-only access is enough.", Secret("github"))' 'Row("GitHub token", Nishan("github") + " Read-only fine-grained token kaafi hai.", Secret("github", async () => { await Go("Connections"); Say?.Invoke("GitHub token save ho gaya hai, check ho raha hai."); }))' 'github saved nishan'
+Write-Host 'google save nishan lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
