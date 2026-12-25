@@ -10,6 +10,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 
 namespace Itachi.Service;
 
@@ -346,8 +347,26 @@ if (Test-Path $spatial) {
 
 public static class DostUpdaterRun
 {
+    // Windows Apps list wali version (registry DisplayVersion) sirf
+    // installer likhta tha; delta update installer chalata hi nahi, is
+    // liye wahan purana version (0.9.14) atka rehta tha jabke app andar
+    // naya chal raha tha. Ab app khultay hi wohi ek asal version
+    // (CurrentVersion, package.json se stamp) wahan bhi likh deti hai.
+    static void SyncDisplayVersion()
+    {
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ITACHI", true);
+            if (k != null && (k.GetValue("DisplayVersion") as string) != DostUpdater.CurrentVersion)
+                k.SetValue("DisplayVersion", DostUpdater.CurrentVersion);
+        }
+        catch { }
+    }
+
     public static async Task RunLoopAsync(Action<string> notice, CancellationToken ct = default)
     {
+        SyncDisplayVersion();
         try
         {
             var dir = Path.Combine(Environment.GetFolderPath(
