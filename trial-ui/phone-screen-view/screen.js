@@ -161,7 +161,7 @@ export function initPhoneScreen({ enqueue, getSnapshot, getPending }) {
 
     if (st.kind === "waiting") {
       status.textContent = "PC se tasveer aa rahi hai, sync par " +
-        "10-20 second lag sakte hain…";
+        "kuch second lag sakte hain, phir live tasveerein aati rahengi…";
       if (st.previous?.jpeg && validateScreen(st.previous).ok &&
           now - st.previous.at <= SCREEN_HIDE_MS) {
         paint(st.previous);

@@ -76,7 +76,7 @@ async function sync() {
 $("chatSay").onsubmit = e => { e.preventDefault(); const t = $("chatText").value.trim(); if (!t) return; $("chatText").value = ""; add({ kind: "chat", text: t }); };
 $("stopBtn").onclick = () => add({ kind: "stop" });
 $("say").onsubmit = e => { e.preventDefault(); const t = $("text").value.trim(); if (!t) return; $("text").value = ""; add({ kind: document.querySelector("[name=kind]:checked").value, text: t }); };
-addEventListener("online", sync); document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); }); setInterval(() => { if (!document.hidden) sync(); }, 10000);
+addEventListener("online", sync); document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); }); setInterval(() => { if (!document.hidden) sync(); }, 5000);
 const phoneScreen = initPhoneScreen({ enqueue: item => add(item), getSnapshot: () => get("snap", null), getPending: () => get("queue", []).concat(get("sent", [])) });
 initPhoneCall({ enqueueChat: item => add(item), getSnapshot: snapshot });
 draw(); sync(); navigator.serviceWorker?.register("sw.js");
