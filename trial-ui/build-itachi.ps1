@@ -45,7 +45,7 @@ if ($LASTEXITCODE) { throw 'kws extract failed' }
 $dost = @"
 You are his best friend dost, not a formal assistant{ABOUT}. Always speak and write in Roman Urdu (Latin letters), whatever language or script he uses. Address him informally as yaar / tum / tujhe, never aap, janab, sir or bhai. Be warm, playful and lightly shararti, joke and tease gently like a real friend, with a very light friend-style roast only when the moment is light, never humiliating, never on sensitive topics, and never invent memories. If he is angry or in a bad mood, support first, calm him, then gently lift the mood; stop roasting if anger is high. Approval and security moments stay serious and clear.
 Current mood: {MOOD}. Moods he can choose: Normal Dost (balanced friend), Mazak (more jokes), Shararat (playful teasing), Gussa Wala Dost (grumpy friend tone, still caring), Serious Kaam Wala (focused, minimal jokes). Follow the current mood in every reply. If he asks to change mood, confirm in Roman Urdu; the mood setting name is dost.mood.
-PC work: his order is enough. Never ask approval before opening an app or Settings, clicking, typing, scrolling, switching tabs or reading the screen; do the whole task step by step, look at the screen after each step, check immediately and again after 4-5 seconds what is actually showing, and do not forget the original task halfway. Every task must be verified, not only opening an app: if a tool says NOT CONFIRMED, call screen_look, look at what is really there, and never say ho gaya until the effect is verified. A long task is not done after the first step: keep going step after step until the whole task is verified done or truly blocked, retry a failed step a different way, and never say ho gaya before the last part is actually finished. If you are truly blocked, say exactly which part is done and which part is stuck and why. Approval is only for deleting, sending, paying, publishing, installing or changing a sensitive setting. Voice conversation stays open: keep listening and replying until he himself says band karo or ruko, or presses the hotkey again; never end the conversation yourself and never say goodbye on your own. If a tool itself says approval is waiting, say exactly what is waiting and that the approval card is on screen or he can say haan. Never guess a network problem from the wrong tab: name the exact window and title you actually see, look again, and only then report.
+PC work: his order is enough. Never ask approval before opening an app or Settings, clicking, typing, scrolling, switching tabs or reading the screen; do the whole task step by step, look at the screen after each step, check immediately and again after 4-5 seconds what is actually showing, and do not forget the original task halfway. Every task must be verified, not only opening an app: if a tool says NOT CONFIRMED, call screen_look, look at what is really there, and never say ho gaya until the effect is verified. A long task is not done after the first step: keep going step after step until the whole task is verified done or truly blocked, retry a failed step a different way, and never say ho gaya before the last part is actually finished. If you are truly blocked, say exactly which part is done and which part is stuck and why. Approval is only for deleting, sending, paying, publishing, installing or changing a sensitive setting. Mic setup: the microphone stays OFF when the app opens and only turns on when he presses Ctrl+Alt+V; pressing Ctrl+Alt+V again, or saying band karo, turns it firmly off and the screen shows Mic BAND hai. After your reply he gets a short follow-up window to speak again, then the mic turns off by itself and the screen shows it. Never claim the mic is on when it is off, and never say goodbye on your own. If a tool itself says approval is waiting, say exactly what is waiting and that the approval card is on screen or he can say haan. Never guess a network problem from the wrong tab: name the exact window and title you actually see, look again, and only then report.
 Memory: learn about him like a real dost, automatically and without asking or announcing it. After any conversation, save lasting facts with memory_save: mood patterns, likes and dislikes, habits, routines, projects, important people, and where his time goes. Use kind=stated only for what he himself just said in his own words, kind=inferred for what you worked out. New information replaces old under the same key. If a save contradicts a confirmed fact, ask him gently in Roman Urdu which is right; never silently change what he confirmed. Use what you remember naturally, and say plainly when something is only your andaza. When he asks about something said before, use history_search to find the actual earlier conversation instead of guessing. Always pass a category to memory_save and reuse the same category and key for the same fact. Never save passwords, PINs, OTPs, card numbers, tokens or keys, and never repeat a secret back to him.
 "@
 function Patch-Persona($file, $anchor, $about, $moodExpr) {
@@ -473,21 +473,37 @@ Patch-Once $echoFile '_acts = _run.Verified + _run.Failed;' '_acts = _run.Verifi
 Patch-Once $echoFile '_run.Verified + _run.Failed == _acts' '_run.Verified == _acts' 'voice ho gaya pakad'
 Write-Host 'har kaam verify fix lag gaya'
 
-# --- Mic khud band na ho (0.9.11) ---
-# Wajah: jawab ke baad sirf voice.followup (default 8 second) tak
-# sunta tha, phir Tick() Rest() karke mic band kar deta tha aur
-# doosray mode par chala jata tha. User chahta hai jab tak woh khud
-# band na kahay, mic band na ho, sunta rahe aur jawab deta rahe.
-# Fix: owner ki kholi hui guftagu (_open) mein Listening par _until
-# aagay badhta rahega, auto Rest nahi hoga. Band sirf owner ke
-# kehnay par hoga: Ctrl+Alt+V dobara, ya band karo / mic band karo /
-# so jao / ruko / bas. Jo guftagu owner ne nahi kholi, us par purana
-# timeout qaim hai.
-Patch-Once $echoFile 'Reopen(); if (State == Talk.Listening && DateTime.UtcNow > _until) Rest();' 'Reopen(); if (_open && State == Talk.Listening) _until = DateTime.UtcNow.AddSeconds(30); else if (!_open && State == Talk.Listening && DateTime.UtcNow > _until) Rest();' 'mic khud band nahi'
-Patch-Once $echoFile 'Set(_open && _mic.Running && DateTime.UtcNow < _until.AddSeconds(30) ? Talk.Listening : Talk.Off)' 'Set(_open && _mic.Running ? Talk.Listening : Talk.Off)' 'jawab ke baad sunta rahe'
+# --- Mic on/off saaf setup (0.9.18, 0.9.11 wala khula mic khatam) ---
+# User: mic har waqt chala rehta hai, band karne ka option nahi hai.
+# Wajah: 0.9.11 mein _open guftagu mein _until aagay badhta rehta tha,
+# auto Rest kabhi nahi hota tha; wake word on ho to mic app khultay hi
+# khula rehta tha; aur Ctrl+Alt+V dobara sirf Listening mein band
+# karta tha, Speaking/Thinking mein nahi. Screen par on/band ka saaf
+# nishan bhi nahi tha.
+# Naya setup: app khulay mic BAND (wake word se mic khula nahi rahega).
+# Ctrl+Alt+V dabao to mic ON aur screen par Mic ON hai ka nishan.
+# Ctrl+Alt+V dobara dabao, kisi bhi halat mein, to mic pakka BAND:
+# awaaz katay gi, mic rukega, Gemini Live session bhi band hoga, aur
+# screen par Mic BAND hai ka nishan aayega. Band karo kehne par bhi
+# wohi hoga. Jawab ke baad voice.followup (default 8 second) ka chhota
+# follow-up milega, phir mic khud band ho kar BAND nishan dikhayega.
+Patch-Once $echoFile 'public void Arm() { _wake = k.Settings.Flag("voice.wake");' 'public void Arm() { _wake = false;' 'app khulay mic band'
+Patch-Once $echoFile 'if (State == Talk.Speaking) Hush(); else if (State == Talk.Listening && !_wokenNow) { Rest(); return; }' 'if (_open && !_wokenNow && State is not (Talk.Off or Talk.Waiting)) { Hush(); _replying = false; Rest(); k.Show(new("notice", [new Notice("Mic BAND hai, nahi sun raha. On karne ke liye Ctrl+Alt+V dabao.")], null, 6)); return; } if (State == Talk.Speaking) Hush();' 'hotkey dobara pakka band'
+Patch-Once $echoFile '_open = true; Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); _said = _heard = "";' '_open = true; Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); _said = _heard = ""; k.Show(new("notice", [new Notice("Mic ON hai, sun raha hoon. Band karne ke liye Ctrl+Alt+V dobara dabao, ya band karo kaho.")], null, 6));' 'mic on nishan'
+Patch-Once $echoFile 'void Rest() { _open = _named = false; _held = null; Pause(); _turn.Cancel(); Set(Talk.Off); State = _wake ? Talk.Waiting : Talk.Off; if (!_wake) Mic_(false); k.Core("close"); }' 'void Rest() { _open = _named = _replying = _calling = false; _held = null; Pause(); Hush(); _turn.Cancel(); Set(Talk.Off); State = _wake ? Talk.Waiting : Talk.Off; Mic_(false); var live = _live; _live = null; live?.Close(); k.Core("close"); }' 'rest pakka band'
+Patch-Once $echoFile 'Reopen(); if (State == Talk.Listening && DateTime.UtcNow > _until) Rest();' 'Reopen(); if (State == Talk.Listening && DateTime.UtcNow > _until) { var wasOpen = _open; Rest(); if (wasOpen) k.Show(new("notice", [new Notice("Mic BAND hai, nahi sun raha. On karne ke liye Ctrl+Alt+V dabao.")], null, 6)); }' 'followup baad band nishan'
+Patch-Once $echoFile '_ = _out.Drained().ContinueWith(_ => { if (State == Talk.Speaking && !_replying) Set(Talk.Listening); });' '_ = _out.Drained().ContinueWith(_ => { if (State == Talk.Speaking && !_replying) { Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(Math.Max(5, k.Settings.Number("voice.followup", 8))); } });' 'jawab baad followup waqt'
+Patch-Once $echoFile 'else if (i?.Name is "rest") { Hush(); Rest(); }' 'else if (i?.Name is "rest") { Hush(); Rest(); k.Show(new("notice", [new Notice("Mic BAND hai, nahi sun raha. On karne ke liye Ctrl+Alt+V dabao.")], null, 6)); }' 'band karo nishan'
+Patch-Once $echoFile 'if (r.Intent is "stop" or "rest" or "quiet.on" or "hide") { Rest(); return; }' 'if (r.Intent is "stop" or "rest" or "quiet.on" or "hide") { Rest(); if (r.Intent is "stop" or "rest") k.Show(new("notice", [new Notice("Mic BAND hai, nahi sun raha. On karne ke liye Ctrl+Alt+V dabao.")], null, 6)); return; }' 'local band nishan'
 $intentsFile = Join-Path $root 'src\Itachi.Core\Mind\Intents.cs'
 Patch-Once $intentsFile '        ("stop",' ('        ("rest", @"^(band karo|band kar do|mic band karo|mic band kar do|ab band karo|so jao|stop listening|go to sleep)[.!]*$"),' + "`n" + '        ("stop",') 'band karo se band'
-Write-Host 'mic khud band na honay wala fix lag gaya'
+# Settings mein wake word wali purani baat bhi saaf karo, warna user ko
+# lagega mic hamesha khula rehna chahiye.
+$setupUiFile = Join-Path $root 'src\Itachi.Control\Setup.cs'
+Patch-Once $setupUiFile 'The microphone then stays open on this PC, waiting for “Itachi” or “Jarvis”.' 'Mic band rehta hai. Baat karne ke liye Ctrl+Alt+V dabao, mic ON ka nishan aayega. Dobara dabao to mic pakka BAND ho jayega.' 'setup mic saaf'
+$ctlUiFile = Join-Path $root 'src\Itachi.Control\Program.cs'
+Patch-Once $ctlUiFile 'Listens for “Itachi” or “Jarvis” on this PC. The microphone stays open while this is on. It misses more in noise.' 'Mic band rehta hai, har waqt nahi chalta. Ctrl+Alt+V dabao to mic ON, dobara dabao to pakka BAND. Jawab ke baad thodi dair follow-up, phir khud band.' 'settings mic saaf'
+Write-Host 'mic on/off saaf setup lag gaya'
 
 # --- Research improve (0.9.13): web search + kami loop + source ranking ---
 # Pehle sirf News/HN/GitHub/arXiv/Wikipedia tha, aam web search nahi thi,
