@@ -390,14 +390,21 @@ if (-not $echoText.Contains($echoOld)) { throw 'echo listening anchor not found'
 # kam .04 aur speaker level ka 85%, lagataar 6 frame) aam awaaz se
 # oopar thi: speaker ki awaaz mic tak aatay aatay bohat kam ho jati
 # hai, lekin user ki aam awaaz bhi .04 rms tak nahi pohanchti, is
-# liye barge kabhi trigger hi nahi hota tha. Ab hadd .022 rms ya
-# speaker level ka 38% hai aur 4 frame (takreeban 128ms) kaafi hain;
-# ek khamosh frame par gintee zero nahi hoti, sirf ek kam hoti hai,
-# taake bolnay ke darmiyan ke chhotay waqfay barge na torain. Awaaz
-# baj rahi ho to State Speaking na bhi ho tab bhi barge chalega.
-# Barge ke 3 second tak purani awaaz ke tukray bhi nahi bajenge
-# (neeche Audio wala patch).
-$echoNew = $echoOld + "`n                if (State == Talk.Speaking || _out.Playing || _out.Queued > 0) _echoUntil = DateTime.UtcNow.AddMilliseconds(600);`n                if (!k.Settings.Flag(`"voice.headphones`") && DateTime.UtcNow < _echoUntil && DateTime.UtcNow >= _bargeUntil) { if ((State == Talk.Speaking || _out.Playing || _out.Queued > 0) && rms > Math.Max(.022f, _out.Level * .38f)) { if (++_barge >= 4) { _barge = 0; _echoUntil = DateTime.UtcNow; _bargeUntil = DateTime.UtcNow.AddSeconds(3); Hush(); _replying = false; Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); } } else if (_barge > 0) _barge--; if (DateTime.UtcNow >= _bargeUntil) Array.Clear(f, 0, f.Length); }"
+# liye barge kabhi trigger hi nahi hota tha. 0.9.15 mein hadd .022
+# rms / speaker ka 38% aur sirf 4 frame kar di, to ulta masla ho gaya
+# (user live test 0.9.19): halka shor, keyboard ya speaker ki apni
+# goonj bhi barge samajh kar agent baat baat par atak jata tha, aur
+# ruk ruk kar aanay wala shor gintee jama kar leta tha kyunke khamosh
+# frame par gintee sirf ek kam hoti thi. Ab balance (0.9.20): aam
+# awaaz ki hadd .028 rms / speaker ka 45% hai aur lagataar 7 frame
+# (takreeban 224ms) chahiyein, taake chhota shor ya goonj na rokay;
+# zor se bolna (.042 rms / speaker ka 65%) 4 frame mein foran rok
+# dega. Khamosh frame par gintee kam hoti hai, is liye ruk ruk kar
+# aanay wala shor jama nahi hota, lekin bolnay ke chhotay waqfay
+# barge nahi tortay. Awaaz baj rahi ho to State Speaking na bhi ho
+# tab bhi barge chalega. Barge ke baad purani awaaz ke tukray sirf
+# 1.2 second band rahenge (pehle 3 second thay, jawab atak jata tha).
+$echoNew = $echoOld + "`n                if (State == Talk.Speaking || _out.Playing || _out.Queued > 0) _echoUntil = DateTime.UtcNow.AddMilliseconds(600); else if (_barge > 0) _barge--;`n                if (!k.Settings.Flag(`"voice.headphones`") && DateTime.UtcNow < _echoUntil && DateTime.UtcNow >= _bargeUntil) { if ((State == Talk.Speaking || _out.Playing || _out.Queued > 0) && rms > Math.Max(.028f, _out.Level * .45f)) { _barge += rms > Math.Max(.042f, _out.Level * .65f) ? 2 : 1; if (_barge >= 7) { _barge = 0; _echoUntil = DateTime.UtcNow; _bargeUntil = DateTime.UtcNow.AddMilliseconds(1200); Hush(); _replying = false; Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); } } else if (_barge > 0) _barge--; if (DateTime.UtcNow >= _bargeUntil) Array.Clear(f, 0, f.Length); }"
 [IO.File]::WriteAllText($echoFile, $echoText.Replace($echoOld, $echoNew))
 Write-Host 'echo fix lag gaya'
 
@@ -446,7 +453,7 @@ Write-Host 'approval routing fix lag gaya'
 # is liye lamba task thoda kaam karke adhoora reh jata tha. Ab hadd
 # 40 steps hai; dohraaye hue same tool call par purani rok qaim hai.
 # Barge-in ke baad Live se purani awaaz ke tukray aa sakte hain, woh
-# 3 second tak nahi bajenge taake agent dobara bolna shuru na kare.
+# 1.2 second tak nahi bajenge taake agent dobara bolna shuru na kare.
 $brainFile = Join-Path $root 'src\Itachi.Service\Brain.cs'
 Patch-Once $brainFile 'int maxSteps = 10' 'int maxSteps = 40' 'lamba task steps'
 Patch-Once $echoFile 'l.Audio += s => { Settle(); if (_eye) return;' 'l.Audio += s => { Settle(); if (_eye || DateTime.UtcNow < _bargeUntil) return;' 'barge purani awaaz band'
