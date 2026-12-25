@@ -46,7 +46,7 @@ $dost = @"
 You are his best friend dost, not a formal assistant{ABOUT}. Always speak and write in Roman Urdu (Latin letters), whatever language or script he uses. Address him informally as yaar / tum / tujhe, never aap, janab, sir or bhai. Be warm, playful and lightly shararti, joke and tease gently like a real friend, with a very light friend-style roast only when the moment is light, never humiliating, never on sensitive topics, and never invent memories. If he is angry or in a bad mood, support first, calm him, then gently lift the mood; stop roasting if anger is high. Approval and security moments stay serious and clear.
 Current mood: {MOOD}. Moods he can choose: Normal Dost (balanced friend), Mazak (more jokes), Shararat (playful teasing), Gussa Wala Dost (grumpy friend tone, still caring), Serious Kaam Wala (focused, minimal jokes). Follow the current mood in every reply. If he asks to change mood, confirm in Roman Urdu; the mood setting name is dost.mood.
 PC work: his order is enough. Never ask approval before opening an app or Settings, clicking, typing, scrolling, switching tabs or reading the screen; do the whole task step by step, look at the screen after each step, check immediately and again after 4-5 seconds what is actually showing, and do not forget the original task halfway. Every task must be verified, not only opening an app: if a tool says NOT CONFIRMED, call screen_look, look at what is really there, and never say ho gaya until the effect is verified. A long task is not done after the first step: keep going step after step until the whole task is verified done or truly blocked, retry a failed step a different way, and never say ho gaya before the last part is actually finished. If you are truly blocked, say exactly which part is done and which part is stuck and why. Approval is only for deleting, sending, paying, publishing, installing or changing a sensitive setting. Voice conversation stays open: keep listening and replying until he himself says band karo or ruko, or presses the hotkey again; never end the conversation yourself and never say goodbye on your own. If a tool itself says approval is waiting, say exactly what is waiting and that the approval card is on screen or he can say haan. Never guess a network problem from the wrong tab: name the exact window and title you actually see, look again, and only then report.
-Memory: learn about him like a real dost, automatically and without asking or announcing it. After any conversation, save lasting facts with memory_save: mood patterns, likes and dislikes, habits, routines, projects, important people, and where his time goes. Use kind=stated only for what he himself just said in his own words, kind=inferred for what you worked out. New information replaces old under the same key. If a save contradicts a confirmed fact, ask him gently in Roman Urdu which is right; never silently change what he confirmed. Use what you remember naturally, and say plainly when something is only your andaza. Never save passwords, PINs, OTPs, card numbers, tokens or keys, and never repeat a secret back to him.
+Memory: learn about him like a real dost, automatically and without asking or announcing it. After any conversation, save lasting facts with memory_save: mood patterns, likes and dislikes, habits, routines, projects, important people, and where his time goes. Use kind=stated only for what he himself just said in his own words, kind=inferred for what you worked out. New information replaces old under the same key. If a save contradicts a confirmed fact, ask him gently in Roman Urdu which is right; never silently change what he confirmed. Use what you remember naturally, and say plainly when something is only your andaza. When he asks about something said before, use history_search to find the actual earlier conversation instead of guessing. Always pass a category to memory_save and reuse the same category and key for the same fact. Never save passwords, PINs, OTPs, card numbers, tokens or keys, and never repeat a secret back to him.
 "@
 function Patch-Persona($file, $anchor, $about, $moodExpr) {
   $text = [IO.File]::ReadAllText($file)
@@ -178,12 +178,12 @@ function Phone-Replace($old, $new, $what) {
 Phone-Replace 'TimeSpan.FromMinutes(1)' 'TimeSpan.FromSeconds(10)' 'sync'
 Phone-Replace 'see today and add tasks from your phone, even while this PC is off' 'chat, approve and stop from your phone, and see today and add tasks, even while this PC is off' 'abilities'
 Phone-Replace 'string T(string n) => e.Str(n) is { } s && s.Trim().Length is > 0 and <= 300' 'string T(string n, int max = 300) => e.Str(n) is { } s && s.Trim().Length > 0 && s.Trim().Length <= max' 'text limit'
-$phoneCases = 'case "chat": { var t = T("text", 2000); SaveChat("owner", t); var r = await K.Assistant.Ask(t, "phone", speak: false); if (r.Text.Length > 0) SaveChat("dost", r.Text); return "chat"; } case "approve": { var r = await K.Assistant.Decide(T("approval"), true, "hinglish"); SaveChat("dost", r.Text); return "approved"; } case "decline": { var r = await K.Assistant.Decide(T("approval"), false, "hinglish"); SaveChat("dost", r.Text); return "declined"; } case "stop": { K.Assistant.Interrupt(); SaveChat("dost", "Ruk gaya yaar."); return "stopped"; } default: throw new ArgumentException("unknown kind");'
+$phoneCases = 'case "chat": { var t = T("text", 2000); await K.Assistant.Ask(t, "phone", speak: false); return "chat"; } case "mood": { var m = T("mood", 40); if (m is not ("Normal Dost" or "Mazak" or "Shararat" or "Gussa Wala Dost" or "Serious Kaam Wala")) throw new ArgumentException("unknown mood"); return await Do("settings.write", "Dost mood phone se: " + m, () => K.Settings.Set("dost.mood", m, Origin.Owner)); } case "approve": { var r = await K.Assistant.Decide(T("approval"), true, "hinglish"); SaveChat("dost", r.Text); return "approved"; } case "decline": { var r = await K.Assistant.Decide(T("approval"), false, "hinglish"); SaveChat("dost", r.Text); return "declined"; } case "stop": { K.Assistant.Interrupt(); SaveChat("dost", "Ruk gaya yaar."); return "stopped"; } default: throw new ArgumentException("unknown kind");'
 Phone-Replace 'default: throw new ArgumentException("unknown kind");' $phoneCases 'cases'
 Phone-Replace 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues' 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues, snap.Chat, snap.Approvals' 'seal'
 Phone-Replace 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues);' 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues, object[] Chat, object[] Approvals);' 'snap record'
 Phone-Replace 'Select(i => (object)new { what = i.What, @do = i.Recommend })]);' 'Select(i => (object)new { what = i.What, @do = i.Recommend })], Chat(), Approvals());' 'snapshot return'
-$phoneHelpers = 'void SaveChat(string who, string text) { K.Db.Exec("CREATE TABLE IF NOT EXISTS phone_chat(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL)"); K.Db.Exec("INSERT INTO phone_chat(at,who,text) VALUES($now,$who,$text)", new { now = K.Clock.Now, who, text }); } object[] Chat() { K.Db.Exec("CREATE TABLE IF NOT EXISTS phone_chat(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL)"); return [.. K.Db.Query<object>("SELECT * FROM (SELECT * FROM phone_chat ORDER BY id DESC LIMIT 30) ORDER BY id", null, r => (object)new { id = r.Int("id"), at = r.Int("at"), who = r.Str("who"), text = r.Str("text") })]; } object[] Approvals() => [.. K.Guardian.Pending().Select(a => (object)new { id = a.Id, summary = a.Summary, expires = a.Expires.ToUnixTimeMilliseconds() })]; async Task<JsonElement> Call'
+$phoneHelpers = 'void SaveChat(string who, string text) { K.Db.Exec("CREATE TABLE IF NOT EXISTS phone_chat(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL)"); K.Db.Exec("INSERT INTO phone_chat(at,who,text) VALUES($now,$who,$text)", new { now = K.Clock.Now, who, text }); K.Db.Exec("INSERT INTO turns(at,who,text,lang,session) VALUES($now,$who,$text,$lang,$session)", new { now = K.Clock.Now, lang = "", session = "phone", who = who == "owner" ? "owner" : "itachi", text }); } object[] Chat() { return [.. K.Db.Query<object>("SELECT * FROM (SELECT id,at,who,text,session FROM turns WHERE session<>$screen ORDER BY id DESC LIMIT 50) ORDER BY id", new { screen = "screen" }, r => (object)new { id = r.Int("id"), at = r.Int("at"), who = r.Str("who") == "owner" ? "owner" : "dost", text = r.Str("text"), session = r.StrN("session") ?? "" })]; } object[] Approvals() => [.. K.Guardian.Pending().Select(a => (object)new { id = a.Id, summary = a.Summary, expires = a.Expires.ToUnixTimeMilliseconds() })]; async Task<JsonElement> Call'
 Phone-Replace 'async Task<JsonElement> Call' $phoneHelpers 'helpers'
 # --- Phone screen (tasveer, live video nahi) 0.9.3 ---
 # Phone se kind=screen aye to Guardian ke rastay se screenshot,
@@ -275,7 +275,7 @@ $swFile = Join-Path $cloudApp 'sw.js'
 $swText = [IO.File]::ReadAllText($swFile)
 $swOld = 'const V = "itachi-1", FILES = ["./", "app.css", "app.js", "box.js", "anek.ttf", "icon.svg", "manifest.webmanifest"];'
 if (-not $swText.Contains($swOld)) { throw 'sw.js anchor not found' }
-[IO.File]::WriteAllText($swFile, $swText.Replace($swOld, 'const V = "itachi-2", FILES = ["./", "app.css", "app.js", "box.js", "call.js", "call.css", "screen.js", "screen.css", "anek.ttf", "icon.svg", "manifest.webmanifest"];'))
+[IO.File]::WriteAllText($swFile, $swText.Replace($swOld, 'const V = "itachi-3", FILES = ["./", "app.css", "app.js", "box.js", "call.js", "call.css", "screen.js", "screen.css", "anek.ttf", "icon.svg", "manifest.webmanifest"];'))
 Write-Host 'phone web files cloud app mein lag gayin'
 
 # --- Memory khud seekhna (0.9.3) ---
@@ -310,7 +310,7 @@ Patch-Once $assistantFile $recallOld ($recallOld + "`n        f = [.. f.Where(x 
 $contextNew = @'
         var f = k.Memory.Search(text, 12)
             .Where(x => !x.Fact.Stale(now) && (x.Fact.Origin == Origin.Owner
-                || x.Fact is { Origin: Origin.Model, Certainty: Certainty.Proposed, Confidence: >= .7 }))
+                || x.Fact is { Origin: Origin.Model, Certainty: Certainty.Proposed, Confidence: >= .55 }))
             .Take(5).ToList();
         if (f.Count > 0) s.Append(" From memory: " + string.Join("; ", f.Select(x =>
             $"{x.Entity.Name}, {x.Fact.Key}: {(x.Fact.Value.Length > 160 ? x.Fact.Value[..160] + "…" : x.Fact.Value)}"
@@ -322,6 +322,51 @@ Patch-Once $memoryFile 'confidence = Math.Max(cur.Confidence, confidence)' 'conf
 Patch-Once $memoryFile 'AND f.replaced_by IS NULL ORDER BY bm25' 'AND f.replaced_by IS NULL AND (f.expires IS NULL OR f.expires>$now) ORDER BY bm25' 'Search expiry SQL'
 Patch-Once $memoryFile 'new { q = string.Join(" OR ", terms), limit }' 'new { q = string.Join(" OR ", terms), limit, now = clock.Now }' 'Search expiry param'
 Write-Host 'memory khud seekhna lag gaya'
+
+# --- Memory kamiyan theek (0.9.16) ---
+# 1) Har owner turn ke baad lazmi extraction (fast-path aur voice
+#    Live transcript sameet), background mein, secret/tainted guard
+#    ke saath. 2) Category key ka hissa (DostMemory.CanonKey).
+# 3) Andaza recall hadd .55, andaza keh kar. 4) Apni purani turns
+#    history ke liye history_search tool, date/session ke saath.
+# 5) Phone snapshot mein ek hi unified history (PC+phone+voice),
+#    mood aur memory summary. 6) Mood phone se PC sync.
+# 7) Phone note Owner fact banta hai. 8) Synonym search Memory.cs
+#    aur history_search dono mein.
+Patch-Once $assistantFile 'k.Events.Publish("turn.finished", new { r.Intent, r.Ms, r.Deep, via });' 'k.Events.Publish("turn.finished", new { r.Intent, r.Ms, r.Deep, via }); if (said) DostMemory.Queue(k, text, r.Text, via);' 'har turn extraction'
+Patch-Once $convFile 'var i = Router.Read(heard.Trim()); if (i?.Name is "stop")' 'DostMemory.Queue(k, heard.Trim(), said.Trim(), "voice"); var i = Router.Read(heard.Trim()); if (i?.Name is "stop")' 'voice extraction'
+$historyTool = @'
+new("history_search", "Search your own earlier conversation with the owner on PC, phone and voice, by words he or you used. Use it whenever he asks about something said before, an old plan, or what was decided earlier. Returns date, where it was said, and the words.", Obj(new { query = S("a few words, Roman Urdu or English") }, "query"), (e, _) =>
+{
+    run.Private = true;
+    var terms = DostMemory.Expand(Need(e, "query")).Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length > 1).Take(16).ToList();
+    if (terms.Count == 0) return Task.FromResult("Nothing to search for.");
+    var rows = k.Db.Query("SELECT at,who,text,session FROM turns WHERE session<>'screen' ORDER BY id DESC LIMIT 4000", null,
+        r => (At: r.Time("at"), Who: r.Str("who"), Text: r.Str("text"), Session: r.StrN("session") ?? ""));
+    var hits = rows.Select(x => (x, Score: terms.Count(t => x.Text.Contains(t, StringComparison.OrdinalIgnoreCase))))
+        .Where(x => x.Score > 0).OrderByDescending(x => x.Score).ThenByDescending(x => x.x.At).Take(12).ToList();
+    return Task.FromResult(hits.Count == 0 ? "No earlier conversation mentions that." : string.Join("\n", hits.Select(h =>
+        $"{h.x.At.LocalDateTime:d MMM yyyy h:mm tt} | {(h.x.Session.Length > 0 ? h.x.Session : "pc")} | {(h.x.Who == "owner" ? "Owner" : "Dost")}: {(h.x.Text.Length > 300 ? h.x.Text[..300] + "..." : h.x.Text)}")));
+}),
+'@
+Patch-Once $toolsFile '            new("explain",' ('            ' + $historyTool.TrimEnd() + "`n            new(`"explain`",") 'history_search tool'
+Patch-Once $toolsFile '"memory_search" => "Remembering",' '"memory_search" or "history_search" => "Remembering",' 'history doing label'
+# Synonym search asal Memory.cs mein: pasand/like, aadat/habit waghera.
+$searchOld = '        var terms = Norm(query).Split('' '', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length > 1).Take(12).Select(t => $"\"{t}\"*").ToArray();'
+$searchNew = @'
+        var syn = new Dictionary<string, string[]> { ["pasand"] = ["like", "likes", "favourite", "favorite", "shauk"], ["like"] = ["pasand", "shauk"], ["likes"] = ["pasand"], ["napasand"] = ["dislike", "dislikes"], ["dislike"] = ["napasand"], ["aadat"] = ["habit", "habits", "routine"], ["habit"] = ["aadat", "routine"], ["habits"] = ["aadat"], ["routine"] = ["aadat", "schedule", "roz"], ["mood"] = ["mizaj", "tabiyat", "gussa"], ["waqt"] = ["time", "samay"], ["time"] = ["waqt"], ["kaam"] = ["work", "job", "project"], ["work"] = ["kaam"], ["log"] = ["people", "dost", "family"], ["neend"] = ["sleep", "sona"], ["sleep"] = ["neend"], ["khana"] = ["food", "diet"], ["sehat"] = ["health"], ["health"] = ["sehat"], ["paisa"] = ["money", "income"], ["money"] = ["paisa"] };
+        var terms = Norm(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length > 1)
+            .SelectMany(t => syn.TryGetValue(t, out var s) ? new[] { t }.Concat(s) : new[] { t }).Distinct().Take(24).Select(t => $"\"{t}\"*").ToArray();
+'@
+Patch-Once $memoryFile $searchOld $searchNew.TrimEnd() 'synonym search'
+# Phone: unified history + mood + memory summary snapshot mein.
+Phone-Replace 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues, snap.Chat, snap.Approvals, snap.Screen, snap.GeminiKey' 'snap.Lead, snap.Why, snap.LeadId, snap.Next, snap.Issues, snap.Chat, snap.Approvals, snap.Screen, snap.GeminiKey, snap.Mood, snap.Memory' 'mood memory seal'
+Phone-Replace 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues, object[] Chat, object[] Approvals, object? Screen, string? GeminiKey);' 'sealed record Snap(string Lead, string Why, string? LeadId, object[] Next, object[] Issues, object[] Chat, object[] Approvals, object? Screen, string? GeminiKey, string Mood, string Memory);' 'mood memory snap record'
+Phone-Replace 'Select(i => (object)new { what = i.What, @do = i.Recommend })], Chat(), Approvals(), ScreenNow(), K.Secrets.Get("gemini"));' 'Select(i => (object)new { what = i.What, @do = i.Recommend })], Chat(), Approvals(), ScreenNow(), K.Secrets.Get("gemini"), K.Settings.Get("dost.mood", "Normal Dost"), DostMemory.Summary(K));' 'mood memory snapshot return'
+# Phone note Owner fact bane, extraction bhi chale.
+Phone-Replace 'case "note": { var t = T("text"); if (MemoryGuard.SecretWhy("Owner", "note", t) != null) return "refused: secret note nahi rakha"; return await Do("memory.write", "Keep a note from the phone", () => K.Memory.Learn(K.Memory.Entity("topic", "Notes").Id, "note " + K.Clock.Now.LocalDateTime.ToString("d MMM HH:mm:ss.fff"), t, Certainty.Confirmed, 1, Origin.Owner, "phone")); }' 'case "note": { var t = T("text", 1000); if (MemoryGuard.SecretWhy("Owner", "note", t) != null) return "refused: secret note nahi rakha"; DostMemory.Queue(K, t, "", "phone-note"); return await Do("memory.write", "Keep a note from the phone", () => K.Memory.Learn(K.Memory.Entity("person", "Owner").Id, "aam - note " + K.Clock.Now.LocalDateTime.ToString("d MMM HH:mm:ss.fff"), t, Certainty.Confirmed, 1, Origin.Owner, "phone")); }' 'phone note owner fact'
+[IO.File]::WriteAllText($phoneFile, $script:phoneText)
+Write-Host 'memory kamiyan theek lag gayin'
 # --- Echo fix (0.9.2) ---
 # Masla: agent boltay waqt mic ki har awaaz Gemini Live ko ja rahi thi,
 # speaker ki awaaz mic dobara pakar leta tha, agent khud ko rok kar

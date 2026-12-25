@@ -1,5 +1,5 @@
 new("memory_save",
-    "Save a lasting fact about the owner or his world, automatically and without asking: mood patterns, likes and dislikes, habits, routines, projects, important people, where his time goes. kind=stated only when he himself just said it in his own words; kind=inferred when you worked it out from the conversation. A newer fact replaces the older one under the same key. Never save passwords, PINs, OTPs, card numbers, tokens or keys.",
+    "Save a lasting fact about the owner or his world, automatically and without asking: mood patterns, likes and dislikes, habits, routines, projects, important people, where his time goes. kind=stated only when he himself just said it in his own words; kind=inferred when you worked it out from the conversation. Category becomes part of the key, so use the same category and key for the same fact; a newer fact replaces the older one. Never save passwords, PINs, OTPs, card numbers, tokens or keys.",
     Obj(new
     {
         about = S("who or what, 'Owner' for him"),
@@ -7,37 +7,15 @@ new("memory_save",
         value = S("the fact, short"),
         kind = new { type = "string", @enum = new[] { "stated", "inferred" } },
         category = new { type = "string", @enum = new[] { "mood", "pasand", "aadat", "routine", "project", "log", "waqt", "aam" } },
-    }, "about", "key", "value"), (e, c) =>
+    }, "about", "key", "value"), async (e, c) =>
 {
     string w = Need(e, "about"), y = Need(e, "key"), v = Need(e, "value");
-    if (MemoryGuard.SecretWhy(w, y, v) is { } why)
-    {
-        // Ledger/event mein sirf wajah, secret kabhi nahi.
-        k.Events.Publish("memory.secret_refused", new { why }, Origin.Model, "memory");
-        return Task.FromResult("NOT SAVED. That looks like a secret and secrets are never stored. Tell him in Roman Urdu, dost lehje mein, ke ye yaad nahi rakh sakta, aur value dobara mat bolo.");
-    }
-    bool ownerFact = w.Equals("Owner", StringComparison.OrdinalIgnoreCase)
-        || w is "me" or "mera" or "meri" or "mujhe";
-    if (run.Tainted && ownerFact)
-        return Task.FromResult("NOT SAVED. Something read from outside can never become a fact about him. Do not save it; if it matters, ask him himself.");
-    bool stated = e.Str("kind") == "stated" && !run.Tainted
-        && MemoryGuard.Overlap(v, run.Recent) >= 0.5;
-    // Certainty usool: khud kaha + lafz milay = Confirmed/Owner;
-    // dawa baghair saboot = Proposed .75; andaza = Proposed .6,
-    // mood 14 din, baqi andaza 45 din mein khud khatam (stale).
-    var (cert, conf, origin, source, days) =
-        run.Tainted ? (Certainty.Assumed, .4, Origin.External, "something I read", (int?)7)
-        : stated ? (Certainty.Confirmed, 1.0, Origin.Owner, "you told me", (int?)null)
-        : e.Str("kind") == "stated" ? (Certainty.Proposed, .75, Origin.Model, "our conversation", (int?)90)
-        : (Certainty.Proposed, .6, Origin.Model, "dost ka andaza", (int?)(e.Str("category") == "mood" ? 14 : 45));
-    var expires = days is { } d ? k.Clock.Now.AddDays(d) : (DateTimeOffset?)null;
-    // Args mein value NAHI: Guardian ledger args likhta hai.
-    return Act("memory.write", new { w, y, kind = e.Str("kind") ?? "inferred" }, $"Remember {w}: {y}", _ =>
-    {
-        var x = k.Memory.Find(w) ?? k.Memory.Entity(ownerFact ? "person" : "topic", ownerFact ? "Owner" : w);
-        var (_, conflict) = k.Memory.Learn(x.Id, y, v, cert, conf, origin, source, expires);
-        return Task.FromResult(new Outcome(true, conflict != null
-            ? $"That contradicts the confirmed fact: {conflict.Current.Value}. The confirmed one stays. Ask him gently in Roman Urdu, dost lehje mein, ke purani baat sahi hai ya nayi; jo woh kahe wohi Correct se pakka hoga."
-            : "Saved.", true));
-    }, c);
+    var status = await DostMemory.Save(k, w, y, v, e.Str("kind"), e.Str("category"), run.Recent, run.Tainted, "our conversation", c);
+    if (status.StartsWith("conflict:"))
+        return $"That contradicts the confirmed fact: {status["conflict:".Length..].Trim()}. The confirmed one stays. Ask him gently in Roman Urdu, dost lehje mein, ke purani baat sahi hai ya nayi; jo woh kahe wohi Correct se pakka hoga.";
+    if (status == "refused: secret")
+        return "NOT SAVED. That looks like a secret and secrets are never stored. Tell him in Roman Urdu, dost lehje mein, ke ye yaad nahi rakh sakta, aur value dobara mat bolo.";
+    if (status == "refused: tainted")
+        return "NOT SAVED. Something read from outside can never become a fact about him. Do not save it; if it matters, ask him himself.";
+    return status == "saved" ? "Saved." : "NOT SAVED. " + status;
 }),

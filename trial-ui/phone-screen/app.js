@@ -33,7 +33,8 @@ function draw() {
     row.append(yes, no); card.append(row); return card;
   }));
 
-  // Chat: snapshot s.chat (who = owner/dost), aakhri 30 PC se aate hain.
+  const moodSel = $("callMood"); if (moodSel && s?.mood && moodSel.value !== s.mood) moodSel.value = s.mood;
+  // Chat: ek hi guftagu, PC+phone+voice, aakhri 50 snapshot se.
   const msgs = s?.chat ?? [];
   const mine = queue.concat(get("sent", []).filter(x => x.at > (s?.at ?? 0))).filter(q => q.kind === "chat");
   $("chat").replaceChildren(
@@ -50,7 +51,7 @@ function draw() {
   const first = s?.leadId && !done.has(s.leadId); $("lead").textContent = !s ? "" : first || !s.leadId ? s.lead : "Done. Your PC will choose what's next."; $("why").textContent = first ? s.why : ""; $("act").replaceChildren(...(first ? [finished(s.leadId, s.lead)] : []));
   $("next").replaceChildren(...(s?.next ?? []).filter(t => !done.has(t.id)).map(t => { const li = el("li", null, t.late ? "late" : ""); li.append(el("span", t.title), el("small", t.when)); li.append(finished(t.id, t.title)); return li; }));
   $("issues").replaceChildren(...(s?.issues?.length ? [el("h2", "Needs attention"), ...s.issues.map(i => { const p = el("p", i.what + " "); p.append(el("span", i.do ?? "", "warn")); return p; })] : []));
-  const label = q => q.kind === "done" ? `Done: ${q.title}` : q.kind === "approve" ? "Approve bhej diya" : q.kind === "decline" ? "Reject bhej diya" : q.kind === "stop" ? "Stop bhej diya" : q.kind === "screen" ? "Screen mangi hai" : q.text;
+  const label = q => q.kind === "done" ? `Done: ${q.title}` : q.kind === "approve" ? "Approve bhej diya" : q.kind === "decline" ? "Reject bhej diya" : q.kind === "stop" ? "Stop bhej diya" : q.kind === "screen" ? "Screen mangi hai" : q.kind === "mood" ? "Mood PC ko bhej diya" : q.text;
   const wait = queue.concat(get("sent", []).filter(x => x.at > (s?.at ?? 0))).filter(q => q.kind !== "chat");
   $("waiting").replaceChildren(...(wait.length ? [el("h2", "Waiting for your PC"), ...wait.map(q => el("p", label(q)))] : []));
 }

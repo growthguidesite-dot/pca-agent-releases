@@ -67,3 +67,196 @@ public static class MemoryGuard
         return (double)v.Count(o.Contains) / v.Count;
     }
 }
+
+/// <summary>Memory ki kamiyan theek (0.9.16): category key ka hissa,
+/// Roman Urdu/English synonym, aur har owner turn ke baad lazmi
+/// extraction. Secret guard aur tainted usool wohi puranay hain:
+/// bahir se parhi baat owner ki pakki baat kabhi nahi banti, aur
+/// secret ledger/event mein kabhi nahi jata, sirf wajah jati hai.</summary>
+public static class DostMemory
+{
+    public static readonly string[] Categories = ["mood", "pasand", "aadat", "routine", "project", "log", "waqt", "aam"];
+
+    static readonly Dictionary<string, string> KeyAlias = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["like"] = "pasand", ["likes"] = "pasand", ["pasand hai"] = "pasand", ["favourite"] = "pasand", ["favorite"] = "pasand",
+        ["dislike"] = "napasand", ["dislikes"] = "napasand", ["napasand hai"] = "napasand",
+        ["habit"] = "aadat", ["habits"] = "aadat", ["aadat hai"] = "aadat",
+        ["daily routine"] = "routine", ["roz ka routine"] = "routine", ["schedule"] = "routine",
+        ["current mood"] = "mood pattern", ["mood"] = "mood pattern", ["mood kaisa rehta hai"] = "mood pattern",
+        ["time"] = "waqt kahan lagta hai", ["waqt"] = "waqt kahan lagta hai", ["time kahan lagta hai"] = "waqt kahan lagta hai",
+        ["people"] = "log", ["important people"] = "log", ["family"] = "ghar walay", ["ghar wale"] = "ghar walay",
+        ["work"] = "kaam", ["job"] = "kaam",
+    };
+
+    /// <summary>Category hamesha key ke shuru mein, taake ek hi baat
+    /// mukhtalif keys ke neeche dohra na sakay.</summary>
+    public static string CanonKey(string? category, string key)
+    {
+        var cat = (category ?? "aam").Trim().ToLowerInvariant();
+        if (!Categories.Contains(cat)) cat = "aam";
+        var k = (key ?? "").Trim().ToLowerInvariant();
+        foreach (var c in Categories)
+            if (k.StartsWith(c + " - ") || k.StartsWith(c + ":") || k.StartsWith(c + " "))
+                k = k[(c.Length + (k.StartsWith(c + " - ") ? 3 : k.StartsWith(c + ":") ? 1 : 1))..].Trim();
+        if (KeyAlias.TryGetValue(k, out var alias)) k = alias;
+        if (k.Length == 0) k = "note";
+        if (k.Length > 60) k = k[..60].Trim();
+        return cat + " - " + k;
+    }
+
+    static readonly string[][] SynonymGroups =
+    [
+        ["pasand", "like", "likes", "favourite", "favorite", "shauk"],
+        ["napasand", "dislike", "dislikes", "nafrat"],
+        ["aadat", "habit", "habits", "routine"],
+        ["routine", "schedule", "roz", "daily"],
+        ["mood", "mizaj", "tabiyat", "gussa", "khushi", "udaas"],
+        ["waqt", "time", "samay", "ghantay"],
+        ["kaam", "work", "job", "project"],
+        ["log", "people", "dost", "family", "ghar"],
+        ["neend", "sleep", "sona", "jagna"],
+        ["khaana", "khana", "food", "diet"],
+        ["sehat", "health", "tabiyat"],
+        ["paisa", "money", "income", "kamai"],
+    ];
+
+    /// <summary>Search ke lafz synonym ke saath barhao, taake pasand
+    /// dhoondhne par like wali baat bhi milay aur ulta bhi.</summary>
+    public static string Expand(string query)
+    {
+        var words = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var w in System.Text.RegularExpressions.Regex.Split((query ?? "").ToLowerInvariant(), @"[^\p{L}\p{N}]+"))
+        {
+            if (w.Length < 2) continue;
+            words.Add(w);
+            foreach (var g in SynonymGroups)
+                if (g.Contains(w)) foreach (var s in g) words.Add(s);
+        }
+        return string.Join(" ", words.Take(24));
+    }
+
+    public static bool OwnerAbout(string about) =>
+        about.Equals("Owner", StringComparison.OrdinalIgnoreCase)
+        || about.ToLowerInvariant() is "me" or "mera" or "meri" or "mujhe" or "owner" or "user" or "woh" or "he" or "him";
+
+    /// <summary>Ek fact save karo puranay certainty usool se. Wapas
+    /// chhota status: saved / conflict / refused wajah. Value kabhi
+    /// ledger args mein nahi jati.</summary>
+    public static async Task<string> Save(Kernel k, string about, string key, string value, string? kind,
+        string? category, string ownerWords, bool tainted, string source, CancellationToken c = default)
+    {
+        about = (about ?? "").Trim(); value = (value ?? "").Trim();
+        if (about.Length == 0 || value.Length == 0) return "refused: empty";
+        if (value.Length > 300) value = value[..300].Trim();
+        var canon = CanonKey(category, key);
+        if (MemoryGuard.SecretWhy(about, canon, value) is { } why)
+        {
+            k.Events.Publish("memory.secret_refused", new { why }, Origin.Model, "memory");
+            return "refused: secret";
+        }
+        bool ownerFact = OwnerAbout(about);
+        if (tainted && ownerFact) return "refused: tainted";
+        bool stated = kind == "stated" && !tainted && MemoryGuard.Overlap(value, ownerWords) >= 0.5;
+        var (cert, conf, origin, src, days) =
+            tainted ? (Certainty.Assumed, .4, Origin.External, "something I read", (int?)7)
+            : stated ? (Certainty.Confirmed, 1.0, Origin.Owner, "you told me", (int?)null)
+            : kind == "stated" ? (Certainty.Proposed, .75, Origin.Model, source, (int?)90)
+            : (Certainty.Proposed, .65, Origin.Model, "dost ka andaza", (int?)((category ?? "") == "mood" ? 14 : 45));
+        var expires = days is { } d ? k.Clock.Now.AddDays(d) : (DateTimeOffset?)null;
+        var o = await k.Guardian.Run(
+            new ActionRequest("memory.write", new { w = about, y = canon, kind = kind ?? "inferred", category = category ?? "aam" },
+                Origin.Model, source, $"Remember {about}: {canon}", tainted),
+            $"Remember {about}: {canon}",
+            _ =>
+            {
+                var x = k.Memory.Find(about) ?? k.Memory.Entity(ownerFact ? "person" : "topic", ownerFact ? "Owner" : about);
+                var (_, conflict) = k.Memory.Learn(x.Id, canon, value, cert, conf, origin, src, expires);
+                return Task.FromResult(new Outcome(true,
+                    conflict != null ? "conflict: " + conflict.Current.Value : "saved", true));
+            }, cancel: c);
+        return o.Ok ? o.Message : "refused: " + o.Message;
+    }
+
+    // ---- Lazmi extraction: har owner turn ke baad, background mein,
+    // tartib se. Jawab rukta nahi, aur model tool chalaye ya na
+    // chalaye, baat save honay ki koshish lazmi hoti hai.
+    static readonly System.Threading.Channels.Channel<(Kernel K, string Owner, string Reply, string Via)> QueueCh =
+        System.Threading.Channels.Channel.CreateBounded<(Kernel, string, string, string)>(64);
+    static int _worker;
+
+    public static void Queue(Kernel k, string ownerText, string replyText, string via)
+    {
+        var owner = (ownerText ?? "").Trim();
+        if (owner.Length < 10) return;
+        if (MemoryGuard.SecretWhy("Owner", "note", owner) != null) return;
+        if (!k.Cortex.Available()) return;
+        if (Interlocked.Exchange(ref _worker, 1) == 0) _ = Task.Run(Work);
+        QueueCh.Writer.TryWrite((k, owner.Length > 2500 ? owner[..2500] : owner,
+            (replyText ?? "").Length > 800 ? replyText![..800] : replyText ?? "", via));
+    }
+
+    static async Task Work()
+    {
+        await foreach (var (k, owner, reply, via) in QueueCh.Reader.ReadAllAsync())
+        {
+            try { await Extract(k, owner, reply, via); }
+            catch (Exception e) { Log.Info("memory extraction: " + e.Message); }
+        }
+    }
+
+    static async Task Extract(Kernel k, string owner, string reply, string via)
+    {
+        var schema = new
+        {
+            type = "object",
+            properties = new
+            {
+                facts = new
+                {
+                    type = "array", maxItems = 5,
+                    items = new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            about = new { type = "string" },
+                            key = new { type = "string" },
+                            value = new { type = "string" },
+                            kind = new { type = "string", @enum = new[] { "stated", "inferred" } },
+                            category = new { type = "string", @enum = Categories },
+                        },
+                        required = new[] { "about", "key", "value", "kind", "category" },
+                    },
+                },
+            },
+            required = new[] { "facts" },
+        };
+        var got = await k.Cortex.Extract(
+            "You keep a dost's memory. From the owner's own words ONLY, extract lasting facts worth remembering: mood patterns, likes and dislikes, habits, routines, projects, important people, where his time goes, health or money facts he himself states. The dost reply is context only, never a source. In a phone call transcript, only lines starting with 'Tum:' are the owner; 'Dost:' lines are not. kind=stated only for what he himself explicitly said; kind=inferred for a careful andaza from his words. about is 'Owner' for him, otherwise the person or topic name. key is a short attribute in Roman Urdu or English, value is short. Never extract passwords, PINs, OTPs, card numbers, tokens, keys, one-off commands, questions, or things read from a screen or page. If nothing lasting, return an empty facts list.",
+            $"Owner ({via}): {owner}\nDost reply (context only): {reply}",
+            schema, false, CancellationToken.None);
+        if (!got.TryGetProperty("facts", out var facts) || facts.ValueKind != System.Text.Json.JsonValueKind.Array) return;
+        foreach (var f in facts.EnumerateArray().Take(5))
+        {
+            var about = f.Str("about") ?? "Owner";
+            var key = f.Str("key") ?? ""; var value = f.Str("value") ?? "";
+            if (key.Length == 0 || value.Length == 0) continue;
+            await Save(k, about, key, value, f.Str("kind"), f.Str("category"), owner, false, "our conversation");
+        }
+    }
+
+    /// <summary>Phone call ke liye chhoti memory summary: wohi dost,
+    /// wohi yaadein. Andaza andaza keh kar jata hai.</summary>
+    public static string Summary(Kernel k)
+    {
+        var owner = k.Memory.Find("Owner");
+        if (owner == null) return "";
+        var now = k.Clock.Now;
+        var facts = k.Memory.About(owner.Id).Where(f => !f.Stale(now)).Take(14)
+            .Select(f => $"{f.Key}: {(f.Value.Length > 120 ? f.Value[..120] : f.Value)}"
+                + (f.Certainty == Certainty.Confirmed ? "" : " (andaza hai, pakka nahi)"));
+        var s = string.Join("; ", facts);
+        return s.Length > 1400 ? s[..1400] : s;
+    }
+}
