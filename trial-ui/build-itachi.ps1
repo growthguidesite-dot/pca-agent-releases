@@ -500,9 +500,13 @@ Patch-Once $intentsFile '        ("stop",' ('        ("rest", @"^(band karo|band
 # Settings mein wake word wali purani baat bhi saaf karo, warna user ko
 # lagega mic hamesha khula rehna chahiye.
 $setupUiFile = Join-Path $root 'src\Itachi.Control\Setup.cs'
-Patch-Once $setupUiFile 'The microphone then stays open on this PC, waiting for “Itachi” or “Jarvis”.' 'Mic band rehta hai. Baat karne ke liye Ctrl+Alt+V dabao, mic ON ka nishan aayega. Dobara dabao to mic pakka BAND ho jayega.' 'setup mic saaf'
+# Curly quote anchor mein seedha nahi likh sakte: script bina BOM hai,
+# Windows PowerShell usay ANSI parhta hai aur anchor nahi milta. Isi
+# liye quote [char] se banaya hai, script ASCII rehti hai.
+$lq = [char]0x201C; $rq = [char]0x201D
+Patch-Once $setupUiFile ("The microphone then stays open on this PC, waiting for $lq" + 'Itachi' + "$rq or $lq" + 'Jarvis' + "$rq.") 'Mic band rehta hai. Baat karne ke liye Ctrl+Alt+V dabao, mic ON ka nishan aayega. Dobara dabao to mic pakka BAND ho jayega.' 'setup mic saaf'
 $ctlUiFile = Join-Path $root 'src\Itachi.Control\Program.cs'
-Patch-Once $ctlUiFile 'Listens for “Itachi” or “Jarvis” on this PC. The microphone stays open while this is on. It misses more in noise.' 'Mic band rehta hai, har waqt nahi chalta. Ctrl+Alt+V dabao to mic ON, dobara dabao to pakka BAND. Jawab ke baad thodi dair follow-up, phir khud band.' 'settings mic saaf'
+Patch-Once $ctlUiFile ("Listens for $lq" + 'Itachi' + "$rq or $lq" + 'Jarvis' + "$rq on this PC. The microphone stays open while this is on. It misses more in noise.") 'Mic band rehta hai, har waqt nahi chalta. Ctrl+Alt+V dabao to mic ON, dobara dabao to pakka BAND. Jawab ke baad thodi dair follow-up, phir khud band.' 'settings mic saaf'
 Write-Host 'mic on/off saaf setup lag gaya'
 
 # --- Research improve (0.9.13): web search + kami loop + source ranking ---
