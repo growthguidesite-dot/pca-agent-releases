@@ -275,7 +275,7 @@ $swFile = Join-Path $cloudApp 'sw.js'
 $swText = [IO.File]::ReadAllText($swFile)
 $swOld = 'const V = "itachi-1", FILES = ["./", "app.css", "app.js", "box.js", "anek.ttf", "icon.svg", "manifest.webmanifest"];'
 if (-not $swText.Contains($swOld)) { throw 'sw.js anchor not found' }
-[IO.File]::WriteAllText($swFile, $swText.Replace($swOld, 'const V = "itachi-4", FILES = ["./", "app.css", "app.js", "box.js", "call.js", "call.css", "screen.js", "screen.css", "anek.ttf", "icon.svg", "manifest.webmanifest"];'))
+[IO.File]::WriteAllText($swFile, $swText.Replace($swOld, 'const V = "itachi-5", FILES = ["./", "app.css", "app.js", "box.js", "call.js", "call.css", "screen.js", "screen.css", "anek.ttf", "icon.svg", "manifest.webmanifest"];'))
 Write-Host 'phone web files cloud app mein lag gayin'
 
 # --- Memory khud seekhna (0.9.3) ---
@@ -748,6 +748,31 @@ Patch-Once $hudFile '("review", "\uE713", "Controls"), ("hud", "\uE711", "Close"
 Patch-Once $actsFile 'case "type": TypeLine(); break;' 'case "type": TypeLine(); break; case "settings": if (_online) _ = Send("settings.open"); else return "the core isn''t connected"; break;' 'settings button act'
 Patch-Once $svcProg 'k.On("settings", _ => Task.FromResult<object?>(k.Settings.All()));' 'k.On("settings", _ => Task.FromResult<object?>(k.Settings.All())); k.On("settings.open", _ => { var exe = Path.Combine(AppContext.BaseDirectory, "ItachiSettings.exe"); if (!File.Exists(exe)) { k.Show(new("notice", [new Notice("Yaar settings window nahi mili, app dobara install karna parega.", "warn")], null, 8)); return Done; } System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false })?.Dispose(); return Done; });' 'settings kholna core se'
 Write-Host 'awareness mic settings bundle lag gaya'
+
+# --- Bundle 0.9.25: typed retry/fallback + ek hi chat saaf + ek hi key ---
+# 1) Typed chat: network/429/5xx par 2 retry, Gemini par lite model
+#    fallback, thinking 400 par reasoning_effort strip, asal wajah
+#    screen par Roman Urdu mein.
+$cloudFile = Join-Path $root 'src\Itachi.Service\Cloud.cs'
+Patch-Once $cloudFile 'var model = Model(p); if (model.Length == 0)' 'var model = Model(p); var tries = 0; if (model.Length == 0)' 'typed retry gintee'
+Patch-Once $cloudFile 'using var q = Ask(p, HttpMethod.Post, "/chat/completions"); q.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"); using var r = await _http.SendAsync(q, c);' 'using var q = Ask(p, HttpMethod.Post, "/chat/completions"); q.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"); HttpResponseMessage r; try { r = await _http.SendAsync(q, c); } catch (HttpRequestException) when (tries < 2) { tries++; await Task.Delay(2000 * tries, c); continue; } using var rr = r;' 'typed network retry'
+Patch-Once $cloudFile 'why.Contains(o) || o == "response_format" && why.Contains("schema")' 'why.Contains(o) || o == "response_format" && why.Contains("schema") || o == "reasoning_effort" && why.Contains("thinking", StringComparison.OrdinalIgnoreCase)' 'typed thinking strip'
+Patch-Once $cloudFile 'if ((int)r.StatusCode is 429 or >= 500) _rest = DateTime.UtcNow.AddMinutes(2); throw new HttpRequestException(Explain(p, (int)r.StatusCode, why));' 'if (((int)r.StatusCode is 429 or >= 500) && tries < 2) { tries++; await Task.Delay(2000 * tries, c); continue; } if (p.Id == "gemini" && model != "gemini-flash-lite-latest" && ((int)r.StatusCode is 404 or 429 or >= 500)) { model = "gemini-flash-lite-latest"; tries = 0; continue; } if ((int)r.StatusCode is 429 or >= 500) _rest = DateTime.UtcNow.AddMinutes(2); throw new HttpRequestException(Explain(p, (int)r.StatusCode, why));' 'typed retry fallback model'
+Patch-Once $assistantFile 'HttpRequestException => L(lang, "I can''t reach that service right now. Nothing was changed.", "Abhi us service tak pahunch nahi pa raha. Kuch change nahi hua.",' 'HttpRequestException => L(lang, "I can''t reach that service right now: " + e.Message + " Nothing was changed.", "Yaar service tak nahi pahunch paya. Wajah: " + e.Message + " Kuch change nahi hua.",' 'typed asal wajah screen par'
+Write-Host 'typed chat service fix lag gaya'
+# 2) Ek hi chat dono taraf saaf: mobile se aya message PC screen par
+#    notice mein nazar aye. Mobile taraf har message par PC/Mobile/
+#    Call/WhatsApp nishan app.js mein hai, snapshot ek hi unified
+#    history (turns) se aata hai.
+$phoneText25 = [IO.File]::ReadAllText($phoneFile)
+$chatOld25 = 'case "chat": { var t = T("text", 2000); await K.Assistant.Ask(t, "phone", speak: false); return "chat"; }'
+if (-not $phoneText25.Contains($chatOld25)) { throw 'phone chat anchor not found 0.9.25' }
+$chatNew25 = 'case "chat": { var t = T("text", 2000); K.Show(new("notice", [new Notice("Mobile se: " + (t.Length > 140 ? t[..140] + "..." : t))], null, 10)); await K.Assistant.Ask(t, "phone", speak: false); return "chat"; }'
+[IO.File]::WriteAllText($phoneFile, $phoneText25.Replace($chatOld25, $chatNew25))
+Write-Host 'mobile chat PC par notice lag gaya'
+# 3) Ek hi key: PC wali Gemini key encrypted snapshot se paired
+#    phone ko (0.9.4 se), phone par alag key save nahi hoti, mobile
+#    screen par saaf nishan app.js mein hai. Desktop bhi wohi key.
 
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.

@@ -19,7 +19,7 @@ const snapshot = () => { const s = get("snap", null); return s ? { ...s, geminiK
 function draw() {
   const s = get("snap", null), queue = get("queue", []);
   if (!box) { $("lead").textContent = "Not paired yet"; $("why").textContent = "On your PC, open ITACHI settings, choose Connections, then Phone, and scan the code."; $("dock").hidden = true; $("chatWrap").hidden = true; return; }
-  $("state").textContent = !online ? `Offline.${s ? ` From your PC ${ago(s.at)}.` : ""}` : s ? `From your PC ${ago(s.at)}` : "Waiting for your PC to send the first update.";
+  $("state").textContent = (!online ? `Offline.${s ? ` From your PC ${ago(s.at)}.` : ""}` : s ? `From your PC ${ago(s.at)}` : "Waiting for your PC to send the first update.") + (geminiKey ? " · Ek hi PC wali key use ho rahi hai" : "");
 
   // Approval cards: asal action summary, Approve/Reject exact id ke saath.
   const pending = new Set(queue.concat(get("sent", [])).filter(q => q.kind === "approve" || q.kind === "decline").map(q => q.approval));
@@ -34,12 +34,15 @@ function draw() {
   }));
 
   const moodSel = $("callMood"); if (moodSel && s?.mood && moodSel.value !== s.mood) moodSel.value = s.mood;
-  // Chat: ek hi guftagu, PC+phone+voice, aakhri 50 snapshot se.
+  // Chat: ek hi guftagu, PC+phone+voice+WhatsApp, aakhri 50 snapshot se.
+  // Har message par saaf nishan kahan se aya (PC/Mobile/Call/WhatsApp) aur waqt.
   const msgs = s?.chat ?? [];
+  const src = m => m.session === "phone" ? "Mobile" : m.session === "wapzen" ? "WhatsApp" : (m.session === "voice" || m.session === "live" || m.session === "call") ? "Call" : "PC";
+  const when = m => { const t = m.at > 1e12 ? m.at : m.at * 1000; return t ? " · " + new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""; };
   const mine = queue.concat(get("sent", []).filter(x => x.at > (s?.at ?? 0))).filter(q => q.kind === "chat");
   $("chat").replaceChildren(
     ...(msgs.length || mine.length ? [] : [el("p", "Abhi koi baat nahi hui. Neeche likh kar bhejo.", "empty")]),
-    ...msgs.map(m => { const b = el("div", null, "msg " + (m.who === "owner" ? "mine" : "dost")); b.append(el("small", m.who === "owner" ? "Tum" : "Dost"), el("p", m.text)); return b; }),
+    ...msgs.map(m => { const b = el("div", null, "msg " + (m.who === "owner" ? "mine" : "dost")); b.append(el("small", (m.who === "owner" ? "Tum" : "Dost") + " · " + src(m) + when(m)), el("p", m.text)); return b; }),
     ...mine.map(q => { const b = el("div", null, "msg mine waiting"); b.append(el("small", "Tum · ja raha hai"), el("p", q.text)); return b; })
   );
   const total = msgs.length + mine.length;
