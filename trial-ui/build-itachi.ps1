@@ -815,9 +815,9 @@ Patch-Once $progFile27 '_ = Every(TimeSpan.FromSeconds(60), () => k.Guardian.Hal
 $connFile27 = Join-Path $root 'src\Itachi.Service\Connect\Connectors.cs'
 Patch-Once $connFile27 'public List<object> Report() =>' 'readonly SemaphoreSlim _phoneOne = new(1); public async Task SyncPhone(CancellationToken c = default) { if (!await _phoneOne.WaitAsync(0, c)) return; try { var x = All.OfType<Phone>().FirstOrDefault(); if (x != null && x.Missing() == null) { using var t = CancellationTokenSource.CreateLinkedTokenSource(c, k.Guardian.Stop); t.CancelAfter(TimeSpan.FromMinutes(5)); await x.Sync(t.Token); } } catch (Exception e) { Log.Info("phone fast: " + e.Message); } finally { _phoneOne.Release(); } } public List<object> Report() =>' 'SyncPhone method'
 $connText27 = [IO.File]::ReadAllText($connFile27)
-$connOld27 = "await _one.WaitAsync(c);`n        try`n        {`n            foreach (var x in All)"
-if (-not $connText27.Contains($connOld27)) { throw 'SyncAll anchor not found 0.9.27' }
-[IO.File]::WriteAllText($connFile27, $connText27.Replace($connOld27, $connOld27.Replace('foreach (var x in All)', 'foreach (var x in All.Where(x => x.Id != "phone"))')))
+$connNew27 = [regex]::Replace($connText27, '(?s)(SyncAll.*?foreach \(var x in )All(\))', '$1All.Where(x => x.Id != "phone")$2', 1)
+if ($connNew27 -eq $connText27) { throw 'SyncAll anchor not found 0.9.27' }
+[IO.File]::WriteAllText($connFile27, $connNew27)
 Write-Host 'phone SyncAll se bahir lag gaya'
 # Chat order background mein, ack snapshot foran; snapshot halka 50->20.
 $phoneText27 = [IO.File]::ReadAllText($phoneFile)
