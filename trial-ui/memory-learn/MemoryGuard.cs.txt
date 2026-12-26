@@ -157,7 +157,8 @@ public static class DostMemory
         }
         bool ownerFact = OwnerAbout(about);
         if (tainted && ownerFact) return "refused: tainted";
-        bool stated = kind == "stated" && !tainted && MemoryGuard.Overlap(value, ownerWords) >= 0.5;
+        bool nafi = System.Text.RegularExpressions.Regex.IsMatch((ownerWords ?? "").ToLowerInvariant(), @"\b(nahi|nahin|not|never|mat|na)\b");
+        bool stated = kind == "stated" && !tainted && !nafi && MemoryGuard.Overlap(value, ownerWords) >= 0.5;
         var (cert, conf, origin, src, days) =
             tainted ? (Certainty.Assumed, .4, Origin.External, "something I read", (int?)7)
             : stated ? (Certainty.Confirmed, 1.0, Origin.Owner, "you told me", (int?)null)
@@ -184,24 +185,25 @@ public static class DostMemory
     static readonly System.Threading.Channels.Channel<(Kernel K, string Owner, string Reply, string Via)> QueueCh =
         System.Threading.Channels.Channel.CreateBounded<(Kernel, string, string, string)>(64);
     static int _worker;
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string,int> _andazaSeen = new();
 
     public static void Queue(Kernel k, string ownerText, string replyText, string via)
     {
         var owner = (ownerText ?? "").Trim();
-        if (owner.Length < 10) return;
+        if (owner.Length == 0) return;
         if (MemoryGuard.SecretWhy("Owner", "note", owner) != null) return;
-        if (!k.Cortex.Available()) return;
+        
         if (Interlocked.Exchange(ref _worker, 1) == 0) _ = Task.Run(Work);
-        QueueCh.Writer.TryWrite((k, owner.Length > 2500 ? owner[..2500] : owner,
-            (replyText ?? "").Length > 800 ? replyText![..800] : replyText ?? "", via));
+        if (!QueueCh.Writer.TryWrite((k, owner.Length > 2500 ? owner[..2500] : owner,
+            (replyText ?? "").Length > 800 ? replyText![..800] : replyText ?? "", via))) Log.Info("memory queue full, baat reh gayi: " + owner[..Math.Min(60, owner.Length)]);
     }
 
     static async Task Work()
     {
         await foreach (var (k, owner, reply, via) in QueueCh.Reader.ReadAllAsync())
         {
-            try { await Extract(k, owner, reply, via); }
-            catch (Exception e) { Log.Info("memory extraction: " + e.Message); }
+            try { await Task.Delay(3000); await Extract(k, owner, reply, via); }
+            catch (Exception e) { Log.Info("memory extraction retry: " + e.Message); try { await Task.Delay(5000); await Extract(k, owner, reply, via); } catch (Exception e2) { Log.Info("memory extraction fail: " + e2.Message); } }
         }
     }
 
@@ -242,6 +244,7 @@ public static class DostMemory
             var about = f.Str("about") ?? "Owner";
             var key = f.Str("key") ?? ""; var value = f.Str("value") ?? "";
             if (key.Length == 0 || value.Length == 0) continue;
+            if (f.Str("kind") != "stated") { var ak = (about + "|" + key + "|" + value).ToLowerInvariant(); if (_andazaSeen.AddOrUpdate(ak, 1, (_, n) => n + 1) < 2) continue; }
             await Save(k, about, key, value, f.Str("kind"), f.Str("category"), owner, false, "our conversation");
         }
     }

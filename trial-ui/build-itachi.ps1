@@ -807,6 +807,23 @@ Patch-Once $actsFile 'case "settings":' 'case "chat": if (_online) _ = Send("cha
 Patch-Once $svcProg2 'k.On("settings", _ => Task.FromResult<object?>(k.Settings.All()));' 'k.On("settings", _ => Task.FromResult<object?>(k.Settings.All())); k.On("chat.open", _ => { var rows = k.Db.Query("SELECT at,who,text,session FROM turns WHERE session<>$s ORDER BY id DESC LIMIT 5", new { s = "screen" }, r => (At: r.Time("at"), Who: r.Str("who"), Text: r.Str("text"), Session: r.StrN("session") ?? "")); rows.Reverse(); var items = rows.Count == 0 ? new[] { new AgendaItem("Abhi koi chat nahi hai", null, "PC ya mobile se pehla message bhejo, yahin nazar ayega.", "normal") } : rows.Select(x => new AgendaItem((x.Who == "owner" ? "Tum" : "Dost") + " - " + (x.Session == "phone" ? "Mobile" : x.Session == "wapzen" ? "WhatsApp" : x.Session is "voice" or "live" or "call" ? "Call" : "PC"), x.At.LocalDateTime.ToString("h:mm tt"), x.Text.Length > 110 ? x.Text[..110] + "..." : x.Text, x.Who == "owner" ? "normal" : "good")).ToArray(); k.Show(new Scene("mission", [new Agenda(items, "Ek hi chat - PC Mobile Call WhatsApp")], null, 0)); return Done; });' 'chat panel core se'
 Write-Host 'typed Gemini aur Chat panel bundle lag gaya'
 
+
+# --- Bundle 0.9.27: mobile speed + memory + updater ---
+# Phone alag 2s loop apnay semaphore ke saath, SyncAll 60s se bahir.
+$progFile27 = Join-Path $root 'src\Itachi.Service\Program.cs'
+Patch-Once $progFile27 '_ = Every(TimeSpan.FromSeconds(60), () => k.Guardian.Halted' '_ = Every(TimeSpan.FromSeconds(2), () => k.Connectors!.SyncPhone(all.Token), all.Token); _ = Every(TimeSpan.FromSeconds(60), () => k.Guardian.Halted' 'phone tez loop 2s'
+$connFile27 = Join-Path $root 'src\Itachi.Service\Connect\Connectors.cs'
+Patch-Once $connFile27 'public List<object> Report() =>' 'readonly SemaphoreSlim _phoneOne = new(1); public async Task SyncPhone(CancellationToken c = default) { if (!await _phoneOne.WaitAsync(0, c)) return; try { var x = Get<Phone>(); if (x.Missing() == null) { using var t = CancellationTokenSource.CreateLinkedTokenSource(c, k.Guardian.Stop); t.CancelAfter(TimeSpan.FromMinutes(5)); await x.Sync(t.Token); } } catch (Exception e) { Log.Info("phone fast: " + e.Message); } finally { _phoneOne.Release(); } } public List<object> Report() =>' 'SyncPhone method'
+Patch-Once $connFile27 'foreach (var x in All)' 'foreach (var x in All.Where(x => x.Id != "phone"))' 'phone SyncAll se bahir'
+# Chat order background mein, ack snapshot foran; snapshot halka 50->20.
+$phoneText27 = [IO.File]::ReadAllText($phoneFile)
+$chatOld27 = 'await K.Assistant.Ask(t, "phone", speak: false); return "chat";'
+if (-not $phoneText27.Contains($chatOld27)) { throw 'phone chat anchor not found 0.9.27' }
+$phoneText27 = $phoneText27.Replace($chatOld27, '_ = Task.Run(async () => { try { await K.Assistant.Ask(t, "phone", speak: false); } catch (Exception e) { Log.Info("phone ask: " + e.Message); } }); return "chat-started";')
+$phoneText27 = $phoneText27.Replace('ORDER BY id DESC LIMIT 50', 'ORDER BY id DESC LIMIT 20')
+[IO.File]::WriteAllText($phoneFile, $phoneText27)
+Write-Host 'mobile speed memory updater bundle lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

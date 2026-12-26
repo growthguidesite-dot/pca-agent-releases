@@ -74,7 +74,8 @@ public static class DostUpdater
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("PCAgent-Updater");
-        var json = await http.GetStringAsync(ManifestUrl, ct);
+        http.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+        var json = await http.GetStringAsync(ManifestUrl + "?t=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct);
         using var doc = JsonDocument.Parse(json);
         var r = doc.RootElement;
         // Naya tareeqa: deltaFiles + ek deltaZip (333 alag upload se
@@ -172,7 +173,7 @@ public static class DostUpdater
             var zipUrl = AssetBase + Uri.EscapeDataString(info.DeltaZip);
             if (!SafeUrl(zipUrl)) return false;
             var zipPath = Path.Combine(StageDir(info.Version), "delta.zip");
-            using var resp = await http.GetAsync(zipUrl,
+            notice($"Chhota update {info.Version} download ho raha hai, {sizeText}..."); using var resp = await http.GetAsync(zipUrl,
                 HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode) return false;
             if (resp.Content.Headers.ContentLength is > MaxBytes) return false;
@@ -380,7 +381,7 @@ public static class DostUpdaterRun
             await File.WriteAllTextAsync(mark, DostUpdater.CurrentVersion, ct);
         }
         catch { }
-        try { await Task.Delay(TimeSpan.FromSeconds(10), ct); } catch { return; }
+        try { await Task.Delay(TimeSpan.FromSeconds(2), ct); } catch { return; }
         while (!ct.IsCancellationRequested)
         {
             try
@@ -409,8 +410,8 @@ public static class DostUpdaterRun
                 }
             }
             catch (OperationCanceledException) { return; }
-            catch { }
-            try { await Task.Delay(TimeSpan.FromMinutes(30), ct); } catch { return; }
+            catch (Exception e) { notice("Yaar update check nahi ho paya: " + e.Message + " Thodi der baad phir check karunga."); }
+            try { await Task.Delay(TimeSpan.FromMinutes(5), ct); } catch { return; }
         }
     }
 

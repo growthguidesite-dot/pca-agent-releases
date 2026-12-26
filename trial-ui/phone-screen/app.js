@@ -60,7 +60,7 @@ function draw() {
   $("waiting").replaceChildren(...(wait.length ? [el("h2", "Waiting for your PC"), ...wait.map(q => el("p", label(q)))] : []));
 }
 
-async function add(item) { put("queue", [...get("queue", []), { ...item, id: crypto.randomUUID(), at: Date.now() }]); draw(); await sync(); }
+async function add(item) { put("queue", [...get("queue", []), { ...item, id: crypto.randomUUID(), at: Date.now() }]); draw(); await sync(); for (let i=0;i<6;i++){ await new Promise(r=>setTimeout(r,1000)); await sync(); } }
 
 let busy = false;
 async function sync() {
