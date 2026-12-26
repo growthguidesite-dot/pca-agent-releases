@@ -25,14 +25,15 @@ function draw() {
   const pending = new Set(queue.concat(get("sent", [])).filter(q => q.kind === "approve" || q.kind === "decline").map(q => q.approval));
   $("approvals").replaceChildren(...(s?.approvals ?? []).filter(a => !pending.has(a.id)).map(a => {
     const card = el("article", null, "approval");
-    card.append(el("h2", "Approval chahiye"), el("p", a.summary));
+    const chip = el("span", "Approval chahiye", "risk-chip"); card.append(chip, el("h2", "Ye kaam karun?"), el("p", a.summary), el("p", "Hassas kaam hai, is liye pehle tumhari haan chahiye.", "approval-why"));
     if (a.expires) card.append(el("small", "Waqt khatam: " + new Date(a.expires).toLocaleTimeString()));
     const row = el("div", null, "row");
-    const yes = el("button", "✓ Approve", "yes"); yes.onclick = () => add({ kind: "approve", approval: a.id });
-    const no = el("button", "✕ Reject", "no"); no.onclick = () => add({ kind: "decline", approval: a.id });
-    row.append(yes, no); card.append(row); return card;
+    const yes = el("button", "Haan, kar do", "yes"); yes.onclick = () => add({ kind: "approve", approval: a.id });
+    const no = el("button", "Nahi, roko", "no"); no.onclick = () => add({ kind: "decline", approval: a.id });
+    row.append(no, yes); card.append(row); return card;
   }));
 
+  const hero = $("hero"); if (hero) hero.hidden = (s?.chat?.length || 0) > 0;
   const moodSel = $("callMood"); if (moodSel && s?.mood && moodSel.value !== s.mood) moodSel.value = s.mood;
   // Chat: ek hi guftagu, PC+phone+voice+WhatsApp, aakhri 50 snapshot se.
   // Har message par saaf nishan kahan se aya (PC/Mobile/Call/WhatsApp) aur waqt.
@@ -41,7 +42,7 @@ function draw() {
   const when = m => { const t = m.at > 1e12 ? m.at : m.at * 1000; return t ? " · " + new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""; };
   const mine = queue.concat(get("sent", []).filter(x => x.at > (s?.at ?? 0))).filter(q => q.kind === "chat");
   $("chat").replaceChildren(
-    ...(msgs.length || mine.length ? [] : [el("p", "Abhi koi baat nahi hui. Neeche likh kar bhejo.", "empty")]),
+    ...[],
     ...msgs.map(m => { const b = el("div", null, "msg " + (m.who === "owner" ? "mine" : "dost")); b.append(el("small", (m.who === "owner" ? "Tum" : "Dost") + " · " + src(m) + when(m)), el("p", m.text)); return b; }),
     ...mine.map(q => { const b = el("div", null, "msg mine waiting"); b.append(el("small", "Tum · ja raha hai"), el("p", q.text)); return b; })
   );
@@ -83,3 +84,25 @@ addEventListener("online", sync); document.addEventListener("visibilitychange", 
 const phoneScreen = initPhoneScreen({ enqueue: item => add(item), getSnapshot: () => get("snap", null), getPending: () => get("queue", []).concat(get("sent", [])) });
 initPhoneCall({ enqueueChat: item => add(item), getSnapshot: snapshot });
 draw(); sync(); navigator.serviceWorker?.register("sw.js");
+
+// ChatGPT shakl + ITACHI globe wiring
+const _cs = document.getElementById("callSection"), _ct = document.getElementById("chatText"), _comp = document.getElementById("chatSay");
+_ct?.addEventListener("input", () => _comp.classList.toggle("typing", _ct.value.trim().length > 0));
+document.getElementById("openVoice").onclick = () => _cs.classList.add("open");
+document.getElementById("closeVoice").onclick = () => _cs.classList.remove("open");
+const _NS = "http://www.w3.org/2000/svg", _ticks = document.getElementById("ticks"), _spokes = document.getElementById("spokes");
+if (_ticks) for (let i = 0; i < 120; i++) { const a = i * Math.PI / 60, big = i % 10 === 0, r1 = big ? 172 : 180, l = document.createElementNS(_NS, "line"); l.setAttribute("x1", 200 + r1 * Math.cos(a)); l.setAttribute("y1", 200 + r1 * Math.sin(a)); l.setAttribute("x2", 200 + 188 * Math.cos(a)); l.setAttribute("y2", 200 + 188 * Math.sin(a)); l.setAttribute("stroke", big ? "#7dd3fc" : "#155e75"); l.setAttribute("stroke-width", big ? 2.4 : 1.2); _ticks.appendChild(l); }
+if (_spokes) for (let i = 0; i < 72; i++) { const a = i * Math.PI / 36, l = document.createElementNS(_NS, "line"); l.setAttribute("x1", 200 + 36 * Math.cos(a)); l.setAttribute("y1", 200 + 36 * Math.sin(a)); l.setAttribute("x2", 200 + 100 * Math.cos(a)); l.setAttribute("y2", 200 + 100 * Math.sin(a)); l.setAttribute("stroke", i % 3 ? "rgba(125,211,252,.55)" : "rgba(224,242,254,.9)"); l.setAttribute("stroke-width", i % 3 ? 1.4 : 2.2); _spokes.appendChild(l); }
+new MutationObserver(() => { const c = document.getElementById("callOrb").className; _cs.dataset.state = c.includes("speaking") ? "speaking" : c.includes("thinking") ? "thinking" : c.includes("working") ? "working" : "listening"; }).observe(document.getElementById("callOrb"), { attributes: true, attributeFilter: ["class"] });
+document.querySelectorAll("#quick button").forEach(b => b.onclick = () => {
+  if (b.dataset.screen) { document.getElementById("screenSection").scrollIntoView({ behavior: "smooth" }); document.getElementById("screenBtn").click(); }
+  else if (b.dataset.cmd) add({ kind: "chat", text: b.dataset.cmd });
+});
+document.getElementById("screenStopBtn").onclick = () => add({ kind: "stop" });
+document.getElementById("tabChat").onclick = () => document.getElementById("main").scrollTo({ top: 0, behavior: "smooth" });
+document.getElementById("tabCall").onclick = () => _cs.classList.add("open");
+document.getElementById("tabScreen").onclick = () => { document.getElementById("screenSection").scrollIntoView({ behavior: "smooth" }); document.getElementById("screenBtn").click(); };
+document.getElementById("tabStop").onclick = () => add({ kind: "stop" });
+document.getElementById("menuBtn").onclick = () => { document.getElementById("main").scrollTo({ top: 0, behavior: "smooth" }); sync(); };
+document.getElementById("titleBtn").onclick = () => sync();
+document.getElementById("newChatBtn").onclick = () => { const c = document.getElementById("chatText"); c.value = ""; c.focus(); };

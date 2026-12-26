@@ -275,7 +275,7 @@ $swFile = Join-Path $cloudApp 'sw.js'
 $swText = [IO.File]::ReadAllText($swFile)
 $swOld = 'const V = "itachi-1", FILES = ["./", "app.css", "app.js", "box.js", "anek.ttf", "icon.svg", "manifest.webmanifest"];'
 if (-not $swText.Contains($swOld)) { throw 'sw.js anchor not found' }
-[IO.File]::WriteAllText($swFile, $swText.Replace($swOld, 'const V = "itachi-5", FILES = ["./", "app.css", "app.js", "box.js", "call.js", "call.css", "screen.js", "screen.css", "anek.ttf", "icon.svg", "manifest.webmanifest"];'))
+[IO.File]::WriteAllText($swFile, $swText.Replace($swOld, 'const V = "itachi-6", FILES = ["./", "app.css", "app.js", "box.js", "call.js", "call.css", "screen.js", "screen.css", "anek.ttf", "icon.svg", "manifest.webmanifest"];'))
 Write-Host 'phone web files cloud app mein lag gayin'
 
 # --- Memory khud seekhna (0.9.3) ---
@@ -773,6 +773,39 @@ Write-Host 'mobile chat PC par notice lag gaya'
 # 3) Ek hi key: PC wali Gemini key encrypted snapshot se paired
 #    phone ko (0.9.4 se), phone par alag key save nahi hoti, mobile
 #    screen par saaf nishan app.js mein hai. Desktop bhi wohi key.
+
+# --- Bundle 0.9.26: typed Gemini pehle + PC Chat panel + mobile ek hi chat oopar ---
+# Wajah: typed chat default local Gemma ko jati thi (mind.prefer local,
+# mind.cloud flag band), Dell CPU par sust aur computerized. Ab typed
+# pehle Gemini tez lite model, local sirf fallback aur jawab mein saaf
+# nishan. Purani saved local setting ek dafa migration se cloud par.
+$brainFile2 = Join-Path $root 'src\Itachi.Service\Brain.cs'
+$cloudFile2 = Join-Path $root 'src\Itachi.Service\Cloud.cs'
+$setupFile2 = Join-Path $root 'src\Itachi.Control\Setup.cs'
+$svcProg2 = Join-Path $root 'src\Itachi.Service\Program.cs'
+Patch-Once $brainFile2 'settings.Get("mind.prefer", "local")' 'settings.Get("mind.prefer", "cloud")' 'typed pehle Gemini'
+Patch-Once $cloudFile2 'public bool Available => settings.Flag("mind.cloud") && Ready(Chosen)' 'public bool Available => (settings.Flag("mind.cloud") || secrets.Has("gemini")) && Ready(Chosen)' 'key ho to cloud on'
+Patch-Once $cloudFile2 'settings.Get("gemini.model", "gemini-flash-latest")' 'settings.Get("gemini.model", "gemini-flash-lite-latest")' 'typed tez model'
+Patch-Once $cloudFile2 'Timeout = TimeSpan.FromMinutes(2)' 'Timeout = TimeSpan.FromSeconds(45)' 'typed timeout kam'
+$brainText2 = [IO.File]::ReadAllText($brainFile2)
+if (-not $brainText2.Contains('deep ? 3000 : 900')) { throw 'brain tokens anchor not found 0.9.26' }
+[IO.File]::WriteAllText($brainFile2, $brainText2.Replace('deep ? 3000 : 900', 'deep ? 3000 : 450'))
+Write-Host 'typed jawab chhota tez lag gaya'
+Patch-Once $svcProg2 'k = kernel; k.Local.Suspend(null);' 'k = kernel; k.Local.Suspend(null); if (!k.Settings.Flag("typed.gemini.v1")) { k.Settings.Set("mind.prefer", "cloud", Origin.Owner); k.Settings.Set("mind.cloud", "true", Origin.Owner); k.Settings.Set("cloud.provider", "gemini", Origin.Owner); if (k.Settings.Get("gemini.model") is null or "gemini-flash-latest") k.Settings.Set("gemini.model", "gemini-flash-lite-latest", Origin.Owner); k.Settings.Set("typed.gemini.v1", "true", Origin.Owner); }' 'purani local setting ek dafa cloud'
+Patch-Once $svcProg2 'k.On("warm", _ => { k.Local.Warm(); return Done; })' 'k.On("warm", _ => { if (k.Settings.Get("mind.prefer", "cloud") == "local") k.Local.Warm(); return Done; })' 'typing par local warm band'
+$deepOld = 'var t = Regex.Replace(thought.Text,'
+Patch-Once $assistantFile $deepOld ('if (thought.Provider == "local") thought = thought with { Text = "Yaar ye jawab PC ke local model se aya hai, Gemini nahi chala. " + thought.Text }; ' + $deepOld) 'local jawab saaf nishan'
+# Settings mein bhi default Online AI dikhe (do jagah ek saath).
+$setupText2 = [IO.File]::ReadAllText($setupFile2)
+if (-not $setupText2.Contains('V("mind.prefer", "local")')) { throw 'setup mind.prefer anchor not found 0.9.26' }
+[IO.File]::WriteAllText($setupFile2, $setupText2.Replace('V("mind.prefer", "local")', 'V("mind.prefer", "cloud")'))
+Write-Host 'settings default Online AI lag gaya'
+# PC cockpit Chat button: ek hi chat panel, PC/Mobile/Call/WhatsApp nishan.
+# Agenda panel asal mein 5 items dikhata hai, is liye aakhri 5 turns.
+Patch-Once $hudFile '("settings", "\uE713", "Settings")' '("chat", "\uE8BD", "Chat"), ("settings", "\uE713", "Settings")' 'dock chat button'
+Patch-Once $actsFile 'case "settings":' 'case "chat": if (_online) _ = Send("chat.open"); else return "the core isn''t connected"; break; case "settings":' 'chat button act'
+Patch-Once $svcProg2 'k.On("settings", _ => Task.FromResult<object?>(k.Settings.All()));' 'k.On("settings", _ => Task.FromResult<object?>(k.Settings.All())); k.On("chat.open", _ => { var rows = k.Db.Query("SELECT at,who,text,session FROM turns WHERE session<>$s ORDER BY id DESC LIMIT 5", new { s = "screen" }, r => (At: r.Time("at"), Who: r.Str("who"), Text: r.Str("text"), Session: r.StrN("session") ?? "")); rows.Reverse(); var items = rows.Count == 0 ? new[] { new AgendaItem("Abhi koi chat nahi hai", null, "PC ya mobile se pehla message bhejo, yahin nazar ayega.", "normal") } : rows.Select(x => new AgendaItem((x.Who == "owner" ? "Tum" : "Dost") + " - " + (x.Session == "phone" ? "Mobile" : x.Session == "wapzen" ? "WhatsApp" : x.Session is "voice" or "live" or "call" ? "Call" : "PC"), x.At.LocalDateTime.ToString("h:mm tt"), x.Text.Length > 110 ? x.Text[..110] + "..." : x.Text, x.Who == "owner" ? "normal" : "good")).ToArray(); k.Show(new Scene("mission", [new Agenda(items, "Ek hi chat - PC Mobile Call WhatsApp")], null, 0)); return Done; });' 'chat panel core se'
+Write-Host 'typed Gemini aur Chat panel bundle lag gaya'
 
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.

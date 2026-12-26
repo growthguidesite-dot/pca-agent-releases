@@ -276,7 +276,7 @@ export function initPhoneCall(opts) {
 
   let ws = null, live = false, userHungUp = false, modelIdx = 0,
     resumeHandle = null, reconnected = false;
-  let micStream = null, micCtx = null, processor = null, micSource = null;
+  let micStream = null, micCtx = null, processor = null, micSource = null, micMuted = false;
   let playCtx = null, playGain = null, nextPlayAt = 0, sources = [];
   let lines = [], curOwner = null, curDost = null, callId = null;
   let startedAt = 0, timer = null;
@@ -382,6 +382,9 @@ export function initPhoneCall(opts) {
     processor.onaudioprocess = e => {
       if (!ws || ws.readyState !== 1 || !live) return;
       const input = e.inputBuffer.getChannelData(0);
+      let sum = 0; for (let i = 0; i < input.length; i += 16) sum += input[i] * input[i];
+      const rms = Math.min(1, Math.sqrt(sum / Math.max(1, input.length / 16)) * 6);
+      section.style.setProperty("--level", micMuted ? "0" : rms.toFixed(3));
       const pcm = downsampleTo16k(input, rate);
       const out = gate.frame(pcm, headphones());
       try { ws.send(JSON.stringify(audioFrameMessage(out))); }
@@ -402,6 +405,9 @@ export function initPhoneCall(opts) {
     if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
     if (playCtx) { try { playCtx.close(); } catch (e) {} playCtx = null; playGain = null; }
     ws = null;
+    micMuted = false; section.classList.remove("mic-muted"); section.style.setProperty("--level", "0");
+    const mb = $("micBtn"), ml = $("micLabel");
+    if (mb) mb.classList.remove("muted"); if (ml) ml.textContent = "Mic";
     btn.disabled = false;
     btn.textContent = "Call shuru karo";
     btn.classList.remove("end");
@@ -637,6 +643,29 @@ export function initPhoneCall(opts) {
   }
 
   btn.onclick = () => { if (live || ws) hangUp(); else start(); };
+  const micBtn = $("micBtn"), micLabel = $("micLabel");
+  function drawMic() {
+    if (micBtn) micBtn.classList.toggle("muted", micMuted);
+    if (micLabel) micLabel.textContent = micMuted ? "Mic band" : "Mic";
+    section.classList.toggle("mic-muted", micMuted);
+  }
+  if (micBtn) micBtn.onclick = () => {
+    if (!live && !ws) { start(); return; }
+    micMuted = !micMuted;
+    if (micStream) micStream.getAudioTracks().forEach(t => { t.enabled = !micMuted; });
+    drawMic(); setStatus(micMuted ? "Mic band hai, nahi sun raha" : "Mic on hai, sun raha hoon");
+  };
+  const bandBtn = $("bandBtn");
+  if (bandBtn) bandBtn.onclick = () => {
+    if (live || ws) hangUp();
+    section.classList.remove("open");
+  };
+  const callScreenBtn = $("callScreenBtn");
+  if (callScreenBtn) callScreenBtn.onclick = () => {
+    if (enqueueChat) enqueueChat({ kind: "screen" });
+    setStatus("PC screen mangi hai, chat mein LIVE card par aayegi");
+  };
+  drawMic();
 
   store.removeItem("geminiKeyPhone"); // purani phone-wali key khatam, ab ek hi PC wali key
   const hp = $("callHeadphones");
