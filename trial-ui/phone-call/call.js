@@ -5,11 +5,12 @@
    kind=chat ke tor par PC ko jata hai, taake ek hi guftagu aur
    ek hi memory rahe.
 
-   Hadd, saaf: is call ke paas koi tool nahi hai, PC seedha
-   control nahi hota. PC ka kaam chahiye ho to rasta chat wala
-   hai: transcript PC ko jayega, ya user call band karke chat mein
-   likhe, aur hassas kaam par approval card aayega. Model ko
-   persona mein yehi kaha gaya hai, jhoota "ho gaya" mana hai.
+   PC ka kaam call ke doran hi hota hai: pc_command tool hukm
+   mailbox queue se PC ko bhejta hai, PC wohi dost chala kar
+   jawab snapshot chat mein deta hai, natija toolResponse se
+   isi call mein bol kar bataya jata hai. Hassas kaam par
+   approval card phone par aata hai. Transcript sirf record
+   aur memory ke liye hai, kaam us par nahi rukta.
 
    Key: ek hi key, PC par lagi hui. PC wohi key encrypted
    snapshot (Seal box) mein sirf paired phone ko bhejta hai,
@@ -69,16 +70,16 @@ export function dostPersona(mood, recentChat, memory) {
     "security wali baat par bilkul serious aur saaf raho. " +
     "Current mood: " + m + ". Moods jo woh chun sakta hai: " +
     MOODS.join(", ") + ". Har jawab mein current mood rakho. " +
-    "PC CONTROL KI HADD, SAAF SAMJHO: tum is waqt phone call par " +
-    "ho, tumhare paas koi tool nahi hai aur tum PC seedha control " +
-    "nahi kar sakte. PC par koi kaam mange (app kholna, file " +
-    "banana, screenshot, kuch bhi) to jhoota ho gaya kabhi na " +
-    "kaho aur access honay ka dawa bhi na karo. Saaf dost lehje " +
-    "mein bolo ke yaar ye kaam chat se jayega: call khatam honay " +
-    "par is call ka transcript PC ko bhej diya jayega, wahan wohi " +
-    "dost use parh kar kaam karega aur hassas kaam par approval " +
-    "card aayega; kaam urgent ho to use kaho call band karke chat " +
-    "mein likh de. Jo verify nahi hua woh ho gaya na kaho, baat " +
+    "PC KA KAAM CALL KE DORAN HI KARO: tumhare paas pc_command " +
+    "tool hai. PC par koi bhi kaam mange (app ya Chrome kholna, " +
+    "WhatsApp Web, YouTube, Gmail, file, screenshot, kuch bhi) to " +
+    "foran pc_command call karo, ye kabhi na kaho ke call khatam " +
+    "honay par transcript bhej dunga ya chat mein likho. Tool ka " +
+    "natija aaye to wohi dost lehje mein batao; natija kahe ke " +
+    "kaam abhi chal raha hai to saaf bolo chal raha hai, ho gaya " +
+    "na kaho. Approval wala natija aaye to bolo approval card " +
+    "phone par hai, Approve dabao. Jo verify nahi hua woh ho " +
+    "gaya na kaho, baat " +
     "invent na karo, adhoori baat par dost lehje mein poochh lo. " +
     "Pehle naram lehje mein salaam karke poochho, kaisa hai yaar.";
   const recent = (recentChat || [])
@@ -94,8 +95,10 @@ export function dostPersona(mood, recentChat, memory) {
   return p;
 }
 
-/* Live.cs Setup() wala hi setup, bas tools nahi hain: phone call
-   se PC control nahi hota, is liye koi function declare nahi. */
+/* Live.cs Setup() wala hi setup, aur pc_command tool bhi:
+   call ke doran hukm mailbox queue se PC ko jata hai, PC wohi
+   dost chala kar jawab snapshot chat mein bhejta hai, wohi
+   natija toolResponse se is call mein bol kar bataya jata hai. */
 export function buildSetup(model, mood, recentChat, voice, handle, memory) {
   const setup = {
     model: "models/" + model,
@@ -111,6 +114,14 @@ export function buildSetup(model, mood, recentChat, voice, handle, memory) {
     contextWindowCompression: { slidingWindow: {} },
     inputAudioTranscription: {},
     outputAudioTranscription: {},
+    tools: [{ functionDeclarations: [{
+      name: "pc_command",
+      description: "User ke asal PC par abhi, isi call ke doran, kaam karne ka tool. PC par koi bhi kaam kahe to lazmi yehi call karo: app ya Chrome kholna, WhatsApp Web, YouTube, Gmail, file, screenshot, system maloomat. Command natural-language task mein likho, raw shell kabhi nahi.",
+      parameters: { type: "OBJECT",
+        properties: { command: { type: "STRING",
+          description: "PC par karne wala kaam natural-language task mein" } },
+        required: ["command"] },
+    }] }],
   };
   return { setup };
 }
@@ -415,6 +426,63 @@ export function initPhoneCall(opts) {
     lines = []; curOwner = null; curDost = null;
   }
 
+  /* Live PC hukm: queue se PC ko, jawab snapshot chat se.
+     Baseline se naya dost jawab ya naya approval card mile to
+     wohi natija hai. Waqt khatam ho to jhoota ho gaya nahi,
+     saaf chal raha hai. */
+  async function runPcCommand(command) {
+    const cmd = String(command || "").trim().slice(0, 1500);
+    if (!cmd) return "Command khaali tha yaar, kuch samajh nahi aaya.";
+    if (!enqueueChat) return "PC wala rasta nahi mila yaar.";
+    const base = getSnapshot() || {};
+    const baseSeq = base.seq || 0;
+    const baseDost = new Set((base.chat || [])
+      .filter(m => m.who === "dost").map(m => m.text));
+    const baseApprovals = new Set((base.approvals || []).map(a => a.id));
+    setStatus("PC par kaam bhej diya hai yaar, chal raha hai...");
+    await enqueueChat({ kind: "chat",
+      text: "[Phone call live hukm, abhi isi waqt karo, call " +
+        "khatam honay ka intezar bilkul nahi] " + cmd });
+    const deadline = Date.now() + 110000;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 2000));
+      const s = getSnapshot() || {};
+      if ((s.seq || 0) <= baseSeq) continue;
+      const fresh = (s.chat || []).filter(m =>
+        m.who === "dost" && m.text && !baseDost.has(m.text));
+      if (fresh.length) return fresh[fresh.length - 1].text.slice(0, 1500);
+      const appr = (s.approvals || []).filter(a => !baseApprovals.has(a.id));
+      if (appr.length) return "Ye hassas kaam hai yaar, approval " +
+        "card phone ki chat screen par aa gaya hai: " +
+        (appr[0].summary || "") + " Approve dabao to PC aagay karega.";
+    }
+    return "Hukm PC ko bhej diya hai aur kaam abhi chal raha " +
+      "hai yaar, natija chat mein aayega. Ho gaya abhi nahi keh sakta.";
+  }
+
+  async function handleToolCall(calls) {
+    const responses = [];
+    for (const fc of calls) {
+      let result;
+      try {
+        result = fc.name === "pc_command"
+          ? await runPcCommand(fc.args && fc.args.command)
+          : "Ye tool nahi hai yaar.";
+      } catch (e) {
+        result = "PC ko hukm bhejne mein masla aaya yaar: " +
+          ((e && e.message) || e);
+      }
+      responses.push({ id: fc.id, name: fc.name,
+        response: { result: String(result) } });
+    }
+    if (ws && ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify({ toolResponse: {
+          functionResponses: responses } }));
+      } catch (e) { /* socket band ho raha hai */ }
+    }
+  }
+
   function connect() {
     const key = pcKey();
     const model = CALL_MODELS[modelIdx];
@@ -462,6 +530,8 @@ export function initPhoneCall(opts) {
           msg.sessionResumptionUpdate.newHandle)
         resumeHandle = msg.sessionResumptionUpdate.newHandle;
       if (msg.goAway) setStatus("Connection refresh honay wala hai yaar...");
+      if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls))
+        handleToolCall(msg.toolCall.functionCalls);
       const sc = msg.serverContent;
       if (!sc) return;
       if (sc.interrupted) {
@@ -588,7 +658,7 @@ export function initPhoneCall(opts) {
   drawKeyState();
   setOrb("idle");
   if (!statusEl.textContent)
-    setStatus("Call phone se seedhi hogi, transcript baad mein PC ko jayega.");
+    setStatus("Call par bolo, PC ka kaam call ke doran hi hoga.");
 
   /* Pichli call ka transcript reh gaya ho to ab queue mein daalo. */
   (async () => {
