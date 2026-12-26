@@ -157,7 +157,7 @@ public static class DostMemory
         }
         bool ownerFact = OwnerAbout(about);
         if (tainted && ownerFact) return "refused: tainted";
-        bool nafi = System.Text.RegularExpressions.Regex.IsMatch((ownerWords ?? "").ToLowerInvariant(), @"\b(nahi|nahin|not|never|mat|na)\b");
+        bool nafi = System.Text.RegularExpressions.Regex.IsMatch(ownerWords.ToLowerInvariant(), @"\b(nahi|nahin|not|never|mat|na)\b");
         bool stated = kind == "stated" && !tainted && !nafi && MemoryGuard.Overlap(value, ownerWords) >= 0.5;
         var (cert, conf, origin, src, days) =
             tainted ? (Certainty.Assumed, .4, Origin.External, "something I read", (int?)7)
