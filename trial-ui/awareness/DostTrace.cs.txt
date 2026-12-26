@@ -144,6 +144,13 @@ public static class DostTrace
         return Cut(Redact(summary), 120);
     }
 
+    /// <summary>Args JSON se expect, trace planned mein dikhne ke liye.</summary>
+    public static string ExpectFrom(string argsJson)
+    {
+        var m = Regex.Match(argsJson ?? "", "\"expect\"\\s*:\\s*\"([^\"]{1,160})\"");
+        return m.Success ? Cut(Redact(m.Groups[1].Value), 160) : "";
+    }
+
     /// <summary>Aakhri actions parh kar dena: method, latency, verifier,
     /// epoch, correction, aur vision fallback rate.</summary>
     public static string Recent(Db db, int limit)

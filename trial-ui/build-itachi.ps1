@@ -956,6 +956,127 @@ Patch-Once $assistantFile $tracePersonaOld $tracePersonaNew 'trace persona chat'
 Patch-Once $convFile $tracePersonaOld $tracePersonaNew 'trace persona voice'
 Write-Host 'trace bundle lag gaya'
 
+# --- Part 3 Done-condition verifier (0.9.30) ---
+# Pehle verifier sirf "kuch badla" dekhta tha: ghalat page khul jaye
+# to bhi changed true aur ho gaya. Ab har action ki asal done-
+# condition check hoti hai. Press par model expect deta hai (kya
+# nazar aana chahiye), link/tab par target ka naam khud done-
+# condition hai, toggle/checkbox par halat flip, page par address
+# bar ka host ya site ka naam title mein, app par wohi app front,
+# type par wohi text field mein. Done-condition na mile to fail,
+# wajah saaf, Verified false, dost ho gaya nahi keh sakta. Wajah
+# trace ke result mein bhi jati hai (Part 2 ke saath).
+Copy-Item (Join-Path $here 'awareness\DostVerify.cs.txt') (Join-Path $root 'src\Itachi.Hands\DostVerify.cs') -Force
+$pressNew = @'
+    /// <summary>Presses one particular thing that was just seen, then checks the done-condition:
+    /// the expected words on the new screen, or the toggle/selection state flipped. A changed
+    /// screen alone is never proof; the wrong page fails with the reason named.</summary>
+    public async Task<Outcome> Press(Target t, CancellationToken c = default, string? expect = null)
+    {
+        await One.WaitAsync(c);
+        try
+        {
+            Guard(t.Window); if (!await Desk.Focus(t.Window, c)) return new(false, "I couldn't bring that window to the front."); var short_ = t.Name.Length > 70 ? t.Name[..68].TrimEnd() + "..." : t.Name; var before = Snapshot(t.Window); var title = Win.Title(t.Window); var input = Win.LastInput();
+            var want = DostVerify.Derive(expect, t.Name, t.Kind); var stateBefore = DostVerify.StateOf(t.Element); var beforeHay = title + "\n" + string.Join("\n", Labels(t.Window, 80));
+            if (pointer != null) { pointer.Mark("box", t, null); await Task.Delay(pointer.Move(t.Cx, t.Cy) + 40, c); }
+            if (Win.LastInput() != input) { pointer?.Clear(); return new(false, "You took over, so I stopped."); }
+            if (!Still(t) && await Task.Run(() => Again(t), c) is { } moved) { t = moved; if (pointer != null) { pointer.Mark("box", t, null); await Task.Delay(pointer.Move(t.Cx, t.Cy) + 40, c); } }
+            if (!Still(t)) { pointer?.Clear(); return new(false, $"'{short_}' moved or changed before I could press it, so I didn't."); }
+            c.ThrowIfCancellationRequested(); pointer?.Press();
+            var own = t.Element != null && t.Kind is not ("row" or "text") && Invoke(t.Element); if (!own && !await Click(t, c)) { pointer?.Clear(); throw new InvalidOperationException("Something is covering it."); } var how = own ? "its own action" : "a click"; _sight = null;
+            async Task<(bool Pass, bool Changed, string Why, string After)> Check(int n)
+            {
+                var changed = false; var after = title;
+                for (int i = 0; i < n; i++)
+                {
+                    await Task.Delay(110, c);
+                    var front = Win.GetForegroundWindow(); var shown = front != 0 && !Desk.Own.Contains(Win.Pid(front)) ? front : t.Window;
+                    after = Win.Title(shown);
+                    changed = changed || after != title || front != t.Window || Snapshot(t.Window) != before;
+                    if (want.Length > 0)
+                    {
+                        if (DostVerify.Contains(after, want)) return (true, true, $"expected '{want}' is in the screen title", after);
+                        if ((i % 4 == 3 || i == n - 1) && changed && DostVerify.Contains(string.Join("\n", Labels(shown, 80)), want) && (expect is not { Length: > 0 } || !DostVerify.Contains(beforeHay, want)))
+                            return (true, true, $"expected '{want}' appeared on screen", after);
+                    }
+                    else if (stateBefore != null)
+                    {
+                        if (DostVerify.StateOf(t.Element) is { } now && now != stateBefore) return (true, true, $"state flipped {stateBefore} to {now}", after);
+                    }
+                    else if (changed && i >= 6)
+                    {
+                        return (false, true, "no done-condition was given for this press, so a changed screen alone is not proof", after);
+                    }
+                }
+                return (false, changed, want.Length > 0 ? $"expected '{want}' never appeared" : stateBefore != null ? "the state did not flip" : "nothing changed and no done-condition was given", after);
+            }
+            var (seen, changed, why, after) = await Check(40);
+            // Some pages only answer a real click, but only retry when nothing changed at all:
+            // if the screen moved to the wrong place, pressing again would make it worse.
+            if (!seen && !changed && own && t.Kind is ("link" or "item") && Still(t) && await Click(t, c)) { how = "a click"; (seen, changed, why, after) = await Check(40); }
+            pointer?.Clear();
+            return new(true, seen ? $"Pressed {short_}. Done-check pass: {why}. Screen title: {after}" : $"Pressed {short_}, but done-check FAIL: {why}. Screen title is '{after}'. This may be the wrong page. Do NOT say ho gaya; call screen_look and either fix it or tell the owner plainly.", seen, new { t.Name, t.Kind, how, found = t.Method, done_check = want, verifier = seen ? "pass" : "fail", why, after_title = after, at = new { x = t.Cx, y = t.Cy } });
+        }
+        finally { One.Release(); }
+    }
+
+'@
+Patch-Span $handsFile '    /// <summary>Presses one particular thing that was just seen.</summary>' '    /// <summary>Points without touching' $pressNew 'press done-condition'
+Patch-Once $handsFile 'public async Task<Outcome> Press(string label, nint window = 0, CancellationToken c = default)' 'public async Task<Outcome> Press(string label, nint window = 0, CancellationToken c = default, string? expect = null)' 'press label expect'
+Patch-Once $handsFile 'return t != null ? await Press(t, c) :' 'return t != null ? await Press(t, c, expect) :' 'press label expect aagay'
+$dailyFile = Join-Path $root 'src\Itachi.Hands\Daily.cs'
+Patch-Once $dailyFile 'if (t != null) return await Press(t.Name, window, c);' 'if (t != null) return await Press(t.Name, window, c, words);' 'press best expect'
+$browseNew = @'
+    public async Task<Outcome> Browse(string url, CancellationToken c = default)
+    {
+        if (!Uri.TryCreate(url.Contains("://") ? url : "https://" + url, UriKind.Absolute, out var u) || u.Scheme is not ("https" or "http")) return new(false, "That isn't a web address I can open.");
+        var before = Desk.Front()?.Title; var started = Stopwatch.StartNew();
+        Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+        var after = ""; var browserSeen = false;
+        for (int i = 0; i < 50; i++)
+        {
+            await Task.Delay(120, c);
+            var f = Desk.Front(); if (f == null || Desk.Own.Contains(f.Pid) || !Browser(f.Handle)) continue;
+            browserSeen = true; after = f.Title;
+            var match = DostVerify.SiteMatches(u.Host, f.Title, "", null)
+                || (i % 8 == 7 && DostVerify.SiteMatches(u.Host, f.Title, string.Join("\n", Labels(f.Handle, 80)), DostVerify.AddressBar(f.Handle)));
+            if (!match) continue;
+            // Verify again after 4-5 seconds: a redirect or error page can replace the right page.
+            var remain = 4500 - started.ElapsedMilliseconds; if (remain > 0) await Task.Delay((int)remain, c);
+            var g = Desk.Front();
+            if (g != null && Browser(g.Handle) && (DostVerify.SiteMatches(u.Host, g.Title, "", null) || DostVerify.SiteMatches(u.Host, g.Title, string.Join("\n", Labels(g.Handle, 80)), DostVerify.AddressBar(g.Handle))))
+                return new(true, $"Opened {u.Host}. Done-check pass: wohi site samne hai. Screen title: {g.Title}", true, new { g.Title, done_check = u.Host, verifier = "pass", why = "address/title host se mila, 4-5 second baad bhi wohi" });
+            return new(true, $"I opened {u.Host} and it appeared, but 4-5 seconds later the screen shows '{g?.Title ?? "nothing"}'. Done-check FAIL, this may be the wrong page or a login/error page. Do NOT say ho gaya.", false, new { Title = g?.Title ?? "", done_check = u.Host, verifier = "fail", why = "dobara check par wohi site nahi mili" });
+        }
+        return new(true, browserSeen ? $"Browser khula lekin done-check FAIL: expected {u.Host}, screen title is '{after}'. This is the wrong page, or it is still loading or asking to sign in. Do NOT say ho gaya; call screen_look." : $"I asked your browser to open {u.Host}, but the browser never came to the front. Done-check FAIL. Do NOT say ho gaya.", false, new { Title = after, done_check = u.Host, verifier = "fail", why = browserSeen ? "expected site title/address mein nahi mili" : "browser samne nahi aya", before });
+    }
+
+'@
+Patch-Span $handsFile '    public async Task<Outcome> Browse(string url, CancellationToken c = default)' '    public static async Task<Outcome> Media' $browseNew 'browse done-condition'
+Patch-Once $handsFile 'return new(ok, ok ? $"{Desk.Name(up)} is in front." : $"{Desk.Name(up)} is open, but Windows wouldn''t let me bring it forward.", ok, new { up.Title, already = true });' 'return new(ok, ok ? $"{Desk.Name(up)} is in front. Done-check pass: wohi app samne hai." : $"{Desk.Name(up)} is open, but Windows wouldn''t let me bring it forward. Done-check FAIL.", ok, new { up.Title, already = true, done_check = Desk.Name(up), verifier = ok ? "pass" : "fail", why = ok ? "wohi app front hai" : "app front nahi ayi" });' 'app already done-check'
+Patch-Once $handsFile 'true, new { again.Title, again.App, ms = w.ElapsedMilliseconds })' 'true, new { again.Title, again.App, ms = w.ElapsedMilliseconds, done_check = pick.Name, verifier = "pass", why = "wohi app khuli aur 4-5 second baad bhi front hai" })' 'app open done-check saboot'
+Patch-Once $handsFile 'return new(true, ok ? "Typed." : "Typed, but I couldn''t read the field back to check.", ok, new { characters = text.Length });' 'return new(true, ok ? "Typed. Done-check pass: wohi text field mein hai." : "Typed, but done-check FAIL: wohi text field mein wapas nahi mila. Do NOT say ho gaya; call screen_look.", ok, new { characters = text.Length, done_check = "typed text field mein", verifier = ok ? "pass" : "fail", why = ok ? "field wapas parha, text mila" : "field wapas parha, text nahi mila" });' 'type done-check'
+# Press tool par expect: model har press ke saath likhe kya nazar aana chahiye.
+Patch-Once $toolsFile 'async Task<string> PressIt(Target t, string app, CancellationToken c)' 'async Task<string> PressIt(Target t, string app, CancellationToken c, string? expect = null)' 'pressit expect'
+Patch-Once $toolsFile 'new { app, press = t.Name }' 'new { app, press = t.Name, expect }' 'pressit expect args'
+Patch-Once $toolsFile 'x => k.Hands.Press(t, x), c, named: Asked(t.Name, t.Kind)' 'x => k.Hands.Press(t, x, expect), c, named: Asked(t.Name, t.Kind)' 'pressit expect aagay'
+Patch-Once $toolsFile 'name = S("visible words, if you have no number") })' 'name = S("visible words, if you have no number"), expect = S("done-condition: the words that must newly appear on screen after this press, such as the page, chat or heading name; pick words not already visible. Always give it for a button; for a link or tab the target name is used if you leave it out") })' 'press expect arg'
+Patch-Once $toolsFile 'return await PressIt(one, Desk.Name(Desk.Of(one.Window)), c);' 'return await PressIt(one, Desk.Name(Desk.Of(one.Window)), c, e.Str("expect"));' 'press number expect'
+Patch-Once $toolsFile 'if (t != null) return await PressIt(t, app, c);' 'if (t != null) return await PressIt(t, app, c, e.Str("expect"));' 'press hunt expect'
+Patch-Once $toolsFile 'new { app, press = n }' 'new { app, press = n, expect = e.Str("expect") }' 'press naam expect args'
+Patch-Once $toolsFile 't => k.Hands.Press(n, f?.Handle ?? 0, t), c, named: Asked(n, "button")' 't => k.Hands.Press(n, f?.Handle ?? 0, t, e.Str("expect")), c, named: Asked(n, "button")' 'press naam expect'
+Patch-Once $toolsFile 'new("page_open", "Open a web page in the owner''s browser."' 'new("page_open", "Open a web page in the owner''s browser. It is verified by the address bar host and page title: the wrong page, a login page or an error page comes back as done-check FAIL, never as success."' 'page done-check bayan'
+# Trace mein done-condition aur wajah: planned mein expect, result
+# mein poora message (pass/fail wajah sameet), verifier_pass pehle se hai.
+Patch-Once $guardianFile 'var planned = summary + " [" + r.Capability + "]";' 'var planned = summary + " [" + r.Capability + "]" + (DostTrace.ExpectFrom(Canonical(r.Args)) is { Length: > 0 } exp ? " expect: " + exp : "");' 'trace planned expect'
+Patch-Once $guardianFile 'o.Ok ? o.Verified ? "verified" : "done-unverified" : "failed: " + o.Message,' '(o.Ok ? o.Verified ? "verified: " : "done-unverified: " : "failed: ") + o.Message,' 'trace result wajah'
+# Persona: press par expect lazmi, done-check fail par ho gaya kabhi nahi.
+$donePersonaOld = 'Trace: when he asks trace dikhao'
+$donePersonaNew = 'Done-check: every press must carry expect, the exact words that must appear on screen after it (page, chat or heading name); a changed screen alone is never proof. If a tool says done-check FAIL or NOT CONFIRMED, the wrong page may be open: call screen_look, fix it or tell him plainly, never say ho gaya. Trace: when he asks trace dikhao'
+Patch-Once $assistantFile $donePersonaOld $donePersonaNew 'done-check persona chat'
+Patch-Once $convFile $donePersonaOld $donePersonaNew 'done-check persona voice'
+Write-Host 'done-condition verifier bundle lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

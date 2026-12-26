@@ -1,0 +1,133 @@
+// Done-condition verifier (Part 3, 0.9.30): sirf "kuch badla" pass
+// nahi hai. Har action ke saath asal matlooba tabdeeli check hoti hai:
+// press par model ka diya expect, ya link/tab par target ka naam;
+// page par address bar ka host ya site ka naam title mein. Ghalat
+// page khul jaye to changed honay par bhi fail, wajah saaf likhi jati
+// hai, aur dost ho gaya nahi keh sakta kyunke Verified false rehta hai.
+using System.Runtime.InteropServices;
+using Interop.UIAutomationClient;
+
+namespace Itachi.Hands;
+
+public static class DostVerify
+{
+    static readonly HashSet<string> Stop = ["the", "a", "an", "and", "or", "of", "to", "in", "on", "is", "hai", "ka", "ki", "ke", "par", "mein", "wala", "wali"];
+
+    static string Squash(string s) => new([.. s.ToLowerInvariant().Where(char.IsLetterOrDigit)]);
+
+    static string[] Tokens(string s) => [.. Match.Norm(s).Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length > 1 && !Stop.Contains(t))];
+
+    /// <summary>Expect asal screen par hai ya nahi: saaray khaas alfaaz
+    /// title/labels mein hon, ya jura hua naam (AQPrompts = AQ Prompts).</summary>
+    public static bool Contains(string haystack, string expect)
+    {
+        if (expect is not { Length: > 0 } || haystack is not { Length: > 0 }) return false;
+        var want = Tokens(expect);
+        if (want.Length == 0) return false;
+        var have = Tokens(haystack).ToHashSet();
+        if (want.All(have.Contains)) return true;
+        var sq = Squash(expect);
+        return sq.Length >= 4 && Squash(haystack).Contains(sq);
+    }
+
+    /// <summary>Done-condition kahan se aayi: model ka expect pehle,
+    /// warna link/tab/menu par target ka naam. Button par andaza pass
+    /// nahi, wahan expect lazmi hai ya state flip check hoga.</summary>
+    public static string Derive(string? expect, string targetName, string kind)
+    {
+        if (expect is { Length: > 0 }) return expect.Trim();
+        return kind is "link" or "tab" or "menu item" ? targetName : "";
+    }
+
+    static readonly Dictionary<string, string[]> Sites = new()
+    {
+        ["youtube.com"] = ["youtube"],
+        ["whatsapp.com"] = ["whatsapp"],
+        ["mail.google.com"] = ["gmail", "inbox", "google accounts"],
+        ["google.com"] = ["google"],
+        ["github.com"] = ["github"],
+        ["facebook.com"] = ["facebook"],
+        ["instagram.com"] = ["instagram"],
+        ["x.com"] = ["x", "twitter"],
+        ["twitter.com"] = ["twitter", "x"],
+        ["linkedin.com"] = ["linkedin"],
+        ["chatgpt.com"] = ["chatgpt"],
+        ["claude.ai"] = ["claude"],
+        ["gemini.google.com"] = ["gemini"],
+        ["drive.google.com"] = ["google drive", "drive"],
+        ["docs.google.com"] = ["google docs", "docs"],
+        ["sheets.google.com"] = ["google sheets", "sheets"],
+        ["calendar.google.com"] = ["google calendar", "calendar"],
+        ["aqprompts.com"] = ["aqprompts", "aq prompts"],
+    };
+
+    /// <summary>Page wohi hai jo manga tha: address bar ka host pakka
+    /// saboot hai, warna title/labels mein site ka naam. Dono na milen
+    /// to ghalat page, chahe screen kitni hi badli ho.</summary>
+    public static bool SiteMatches(string host, string title, string labels, string? address)
+    {
+        host = host.ToLowerInvariant();
+        if (address is { Length: > 0 } && Uri.TryCreate(address.Contains("://") ? address : "https://" + address, UriKind.Absolute, out var u))
+        {
+            var h = u.Host.ToLowerInvariant();
+            if (h == host || h.EndsWith("." + host) || host.EndsWith("." + h)) return true;
+            // Address bar kuch aur dikha raha hai to ye woh page nahi,
+            // title milna kaafi nahi (redirect/login bhi aisa karta hai,
+            // woh fail hi gina jayega aur wajah mein title aayega).
+            if (h.Length > 0 && !h.Contains("newtab")) return false;
+        }
+        string[]? known = null;
+        for (var h = host; h.Contains('.'); h = h[(h.IndexOf('.') + 1)..])
+            if (Sites.TryGetValue(h, out known)) break;
+        var names = known ?? [host.Replace("www.", "").Split('.')[0]];
+        var hay = title + "\n" + labels;
+        return names.Any(n => Contains(hay, n));
+    }
+
+    /// <summary>Browser ke address bar ki asal value, UIA se. Na mile
+    /// to null, phir title wala check chalega.</summary>
+    public static string? AddressBar(nint window)
+    {
+        try
+        {
+            var root = Uia.Auto.ElementFromHandle(window);
+            var cond = Uia.Auto.CreateOrConditionFromArray([
+                Uia.Auto.CreatePropertyCondition(UIA_PropertyIds.UIA_ControlTypePropertyId, UIA_ControlTypeIds.UIA_EditControlTypeId),
+                Uia.Auto.CreatePropertyCondition(UIA_PropertyIds.UIA_ControlTypePropertyId, UIA_ControlTypeIds.UIA_DocumentControlTypeId)]);
+            var all = root.FindAll(TreeScope.TreeScope_Descendants, cond);
+            for (int i = 0; i < Math.Min(all.Length, 60); i++)
+            {
+                var e = all.GetElement(i);
+                try
+                {
+                    if (e.CurrentIsPassword != 0) continue;
+                    if (e.GetCurrentPattern(UIA_PatternIds.UIA_ValuePatternId) is IUIAutomationValuePattern v
+                        && v.CurrentValue is { Length: > 3 } val
+                        && (val.Contains("://") || (val.Contains('.') && !val.Contains(' '))))
+                        return val;
+                }
+                catch (COMException) { }
+            }
+        }
+        catch (COMException) { }
+        return null;
+    }
+
+    /// <summary>Toggle/checkbox/selection ki halat, flip check ke liye.
+    /// Halat na mile to null, phir expect hi rasta hai.</summary>
+    public static string? StateOf(IUIAutomationElement? e)
+    {
+        if (e == null) return null;
+        try
+        {
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_TogglePatternId) is IUIAutomationTogglePattern t)
+                return "toggle:" + t.CurrentToggleState;
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_SelectionItemPatternId) is IUIAutomationSelectionItemPattern s)
+                return "selected:" + s.CurrentIsSelected;
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_ExpandCollapsePatternId) is IUIAutomationExpandCollapsePattern x)
+                return "expand:" + x.CurrentExpandCollapseState;
+        }
+        catch (COMException) { }
+        return null;
+    }
+}
