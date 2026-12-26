@@ -1,0 +1,231 @@
+// Unified State (Part 1, 0.9.28): ek hi get_state() jo Desk (Win32
+// windows), Sight (UIA elements, OCR fallback) aur Presence (Eyes) ko
+// jod kar ek snapshot deta hai. Epoch har asal tabdeeli par barhta hai:
+// window, title, focus ya elements badlein to epoch naya, warna wohi.
+// Screenshot pehle kabhi nahi; UIA pehle, OCR sirf jab UIA patla ho
+// (yeh tartib Hands.Look ke andar pehle se hai).
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Interop.UIAutomationClient;
+using Itachi.Core.Mind;
+
+namespace Itachi.Hands;
+
+public static class DostState
+{
+    static readonly object Gate = new();
+    static long _epoch;
+    static string _lastHash = "";
+    static long _idle, _kernel, _user;
+
+    [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint f);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint h);
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    [StructLayout(LayoutKind.Sequential)] struct Mem { public uint Size, Load; public ulong Total, Free, P1, P2, P3, P4, P5; }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref Mem m);
+    [StructLayout(LayoutKind.Sequential)] struct Power { public byte Ac, Flag, Percent, Saver; public uint Life, Full; }
+    [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out Power p);
+
+    static string Cut(string? s, int n) => s is not { Length: > 0 } ? "" : s.Length > n ? s[..n] : s;
+
+    static string Role(int t) => t switch
+    {
+        var x when x == UIA_ControlTypeIds.UIA_ButtonControlTypeId => "button",
+        var x when x == UIA_ControlTypeIds.UIA_HyperlinkControlTypeId => "link",
+        var x when x == UIA_ControlTypeIds.UIA_EditControlTypeId || x == UIA_ControlTypeIds.UIA_DocumentControlTypeId => "field",
+        var x when x == UIA_ControlTypeIds.UIA_MenuItemControlTypeId => "menu item",
+        var x when x == UIA_ControlTypeIds.UIA_TabItemControlTypeId => "tab",
+        var x when x == UIA_ControlTypeIds.UIA_CheckBoxControlTypeId => "checkbox",
+        var x when x == UIA_ControlTypeIds.UIA_TextControlTypeId => "text",
+        var x when x == UIA_ControlTypeIds.UIA_DataItemControlTypeId => "row",
+        var x when x == UIA_ControlTypeIds.UIA_WindowControlTypeId => "window",
+        _ => "item",
+    };
+
+    static JsonArray PatternsOf(IUIAutomationElement e)
+    {
+        var list = new JsonArray();
+        try
+        {
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_InvokePatternId) != null) list.Add("Invoke");
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_ValuePatternId) != null) list.Add("Value");
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_TogglePatternId) != null) list.Add("Toggle");
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_SelectionItemPatternId) != null) list.Add("SelectionItem");
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_ExpandCollapsePatternId) != null) list.Add("ExpandCollapse");
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_ScrollPatternId) != null) list.Add("Scroll");
+            if (e.GetCurrentPattern(UIA_PatternIds.UIA_TextPatternId) != null) list.Add("Text");
+        }
+        catch (COMException) { }
+        return list;
+    }
+
+    static JsonObject Focused()
+    {
+        var o = new JsonObject { ["name"] = "", ["role"] = "", ["automation_id"] = "", ["value"] = "" };
+        try
+        {
+            var e = Uia.Auto.GetFocusedElement();
+            if (e == null || Desk.Own.Contains((uint)e.CurrentProcessId)) return o;
+            o["name"] = Cut(e.CurrentName, 130);
+            o["role"] = Role(e.CurrentControlType);
+            o["automation_id"] = Cut(e.CurrentAutomationId, 80);
+            o["patterns"] = PatternsOf(e);
+            // Password field ki value kabhi nahi, baqi bhi chhoti si.
+            if (e.CurrentIsPassword == 0 && e.GetCurrentPattern(UIA_PatternIds.UIA_ValuePatternId) is IUIAutomationValuePattern v)
+                o["value"] = Cut(v.CurrentValue, 120);
+        }
+        catch (COMException) { }
+        return o;
+    }
+
+    static string ClipboardType()
+    {
+        try
+        {
+            if (IsClipboardFormatAvailable(15)) return "files";   // CF_HDROP
+            if (IsClipboardFormatAvailable(2) || IsClipboardFormatAvailable(8)) return "image"; // CF_BITMAP / CF_DIB
+            if (IsClipboardFormatAvailable(13) || IsClipboardFormatAvailable(1)) return "text"; // CF_UNICODETEXT / CF_TEXT
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+        return "empty";
+    }
+
+    static JsonObject SystemState(Win32Window? front)
+    {
+        double cpu = 0;
+        if (GetSystemTimes(out var i, out var k, out var u))
+        {
+            double all = k - _kernel + (u - _user), idle = i - _idle;
+            (_idle, _kernel, _user) = (i, k, u);
+            if (all > 0) cpu = Math.Clamp(1 - idle / all, 0, 1) * 100;
+        }
+        var mem = new Mem { Size = (uint)Marshal.SizeOf<Mem>() };
+        GlobalMemoryStatusEx(ref mem);
+        int? battery = null;
+        if (GetSystemPowerStatus(out var b) && (b.Flag & 128) == 0 && b.Percent <= 100) battery = b.Percent;
+        var locked = front != null && front.App.ToLowerInvariant() is "logonui" or "lockapp";
+        return new JsonObject
+        {
+            ["online"] = NetworkInterface.GetIsNetworkAvailable(),
+            ["cpu_pct"] = Math.Round(cpu),
+            ["ram_pct"] = (int)mem.Load,
+            ["battery_pct"] = battery is { } bp ? JsonValue.Create(bp) : null,
+            ["locked"] = locked,
+        };
+    }
+
+    /// <summary>Ek unified snapshot. goal/step maujooda task se aata hai.</summary>
+    public static async Task<string> GetState(HandsService hands, Presence? presence, bool halted, string goal, int step, CancellationToken c = default)
+    {
+        var windows = Desk.All().Where(w => !Desk.Own.Contains(w.Pid)).ToList();
+        var active = Desk.Working();
+        Sight? sight = null;
+        string? note = null;
+        if (active != null && !active.Minimized)
+        {
+            try { sight = await hands.Look(active.Handle, c); }
+            catch (InvalidOperationException e) { note = e.Message; }
+        }
+        var elements = new JsonArray();
+        var things = sight?.All ?? [];
+        for (int n = 0; n < Math.Min(things.Count, 80); n++)
+        {
+            var t = things[n];
+            var pats = new JsonArray();
+            foreach (var p in t.Patterns) pats.Add(p);
+            elements.Add(new JsonObject
+            {
+                ["id"] = "e" + (n + 1),
+                ["name"] = Cut(t.Name, 130),
+                ["role"] = t.Kind,
+                ["automation_id"] = Cut(t.AutomationId, 80),
+                ["bounds"] = new JsonArray(t.X, t.Y, t.W, t.H),
+                ["patterns"] = pats,
+                ["enabled"] = t.Enabled,
+                ["visible"] = t.Visible,
+                ["method"] = t.Method,
+            });
+        }
+        var focused = Focused();
+        var uiaCount = things.Count(t => t.Method == "uia");
+        var ocrCount = things.Count(t => t.Method == "ocr");
+        var source = uiaCount > 0 ? "uia" : ocrCount > 0 ? "ocr" : "win32";
+        var confidence = source == "uia" ? (uiaCount >= 8 ? 0.95 : 0.8) : source == "ocr" ? 0.7 : 0.5;
+
+        // Epoch: asal tabdeeli par hi barhay, har call par nahi.
+        var hash = string.Join("|", active?.Handle.ToString() ?? "none", active?.Title ?? "",
+            focused["automation_id"]?.GetValue<string>() ?? "", focused["name"]?.GetValue<string>() ?? "",
+            string.Join(",", windows.Select(w => w.Handle + ":" + w.Title)),
+            string.Join(",", things.Take(80).Select(t => t.Kind + ":" + t.Name)));
+        long epoch;
+        lock (Gate)
+        {
+            if (hash != _lastHash) { _epoch++; _lastHash = hash; }
+            epoch = _epoch;
+        }
+
+        var bounds = new JsonArray(0, 0, 0, 0);
+        double dpi = 1.0;
+        if (active != null && Win.GetWindowRect(active.Handle, out var r))
+        {
+            bounds = new JsonArray(r.Left, r.Top, r.W, r.H);
+            var d = GetDpiForWindow(active.Handle);
+            if (d > 0) dpi = Math.Round(d / 96.0, 2);
+        }
+        var open = new JsonArray();
+        foreach (var w in windows.Take(30))
+            open.Add(new JsonObject
+            {
+                ["title"] = Cut(w.Title, 160),
+                ["process"] = w.App,
+                ["app"] = Desk.Name(w),
+                ["pid"] = (int)w.Pid,
+                ["minimised"] = w.Minimized,
+                ["active"] = active != null && w.Handle == active.Handle,
+            });
+
+        var state = new JsonObject
+        {
+            ["ts"] = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz"),
+            ["epoch"] = epoch,
+            ["active_window"] = new JsonObject
+            {
+                ["title"] = Cut(active?.Title, 200),
+                ["process"] = active?.App ?? "",
+                ["app"] = active == null ? "" : Desk.Name(active),
+                ["pid"] = active == null ? 0 : (int)active.Pid,
+                ["bounds"] = bounds,
+                ["dpi_scale"] = dpi,
+                ["minimised"] = active?.Minimized ?? false,
+            },
+            ["focused_element"] = focused,
+            ["elements"] = elements,
+            ["elements_total"] = things.Count,
+            ["open_windows"] = open,
+            ["clipboard_type"] = ClipboardType(),
+            ["system"] = SystemState(Desk.Front()),
+            ["task"] = new JsonObject
+            {
+                ["goal"] = Cut(goal, 300),
+                ["step"] = step,
+                ["plan"] = new JsonArray(),
+                ["done_check"] = "",
+            },
+            ["presence"] = presence == null ? null : new JsonObject
+            {
+                ["activity"] = presence.Activity.Kind.ToString(),
+                ["confidence"] = Math.Round(presence.Activity.Confidence, 2),
+                ["why"] = Cut(presence.Activity.Why, 160),
+                ["idle_seconds"] = Math.Round(presence.IdleSeconds),
+                ["recording"] = presence.RecordingNow,
+                ["mic_in_use"] = presence.MicInUse,
+            },
+            ["halted"] = halted,
+            ["source"] = source,
+            ["confidence"] = confidence,
+            ["note"] = note == null ? null : JsonValue.Create(note),
+        };
+        return state.ToJsonString();
+    }
+}
