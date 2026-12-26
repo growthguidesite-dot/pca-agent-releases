@@ -867,6 +867,95 @@ new("state_look", "Unified state snapshot of this PC right now: epoch, active wi
 Patch-Once $toolsFile 'new("windows_list",' ($stateTool.TrimEnd() + "`n            new(`"windows_list`",") 'state_look tool'
 Write-Host 'unified state bundle lag gaya'
 
+# --- Part 2 Trace theek (0.9.29) ---
+# Har action plan walay fields mein trace table mein: goal, epoch
+# (Part 1 state se), state_summary, source, planned_action, method,
+# target, safety_class, user_approved, result, verifier_pass,
+# latency_ms, user_correction. Central redact: password/token/OTP
+# ledger, approvals aur trace mein janay se pehle gayab. User roke
+# ya mana kare to wajah correction mein save. Vision fallback rate
+# method gintee (uia/ocr/vision alag) se nikalta hai.
+Copy-Item (Join-Path $here 'awareness\DostTrace.cs.txt') (Join-Path $root 'src\Itachi.Core\Guardian\DostTrace.cs') -Force
+# Ledger detail, objective aur trigger redact hokar jayen.
+Patch-Once $guardianFile 'var at = clock.Now; var body = Json.Write(detail);' 'var at = clock.Now; objective = DostTrace.Redact(objective); trigger = DostTrace.Redact(trigger); var body = DostTrace.Redact(Json.Write(detail));' 'ledger redact'
+# Approval mein args/summary redacted save hon, bound hash asal args
+# se hi banta hai is liye approval match waisa hi rehta hai.
+Patch-Once $guardianFile 'var a = new Approval(Ids.New("apr"), r.Capability, args, summary, reason, r.Origin, "pending", now, now + ApprovalLife);' 'var a = new Approval(Ids.New("apr"), r.Capability, DostTrace.Redact(args), DostTrace.Redact(summary), reason, r.Origin, "pending", now, now + ApprovalLife);' 'approval redact'
+# Emergency stop user ka rokna hai, wajah correction mein.
+Patch-Once $guardianFile 'Log(Ids.New("act"), "stopped", "emergency.stop", Origin.Owner, how, "Stop everything", new { how });' 'Log(Ids.New("act"), "stopped", "emergency.stop", Origin.Owner, how, "Stop everything", new { how }); DostTrace.Correction(db, clock.Now, "user ne emergency stop kiya: " + how);' 'emergency correction'
+$runNew = @'
+    /// <summary>Runs an action through the full path: decide, record, execute, verify, record.
+    /// Part 2: har step trace table mein bhi, method/latency/verifier ke saath.</summary>
+    public async Task<Outcome> Run(ActionRequest r, string summary, Func<CancellationToken, Task<Outcome>> execute, string? approval = null, CancellationToken cancel = default)
+    {
+        var id = Ids.New("act");
+        var started = DateTime.UtcNow;
+        long Ms() => (long)(DateTime.UtcNow - started).TotalMilliseconds;
+        var goal = r.Trigger.Length > 0 ? r.Trigger : r.Objective;
+        var planned = summary + " [" + r.Capability + "]";
+        var target = DostTrace.TargetFrom(Canonical(r.Args), summary);
+        var d = Evaluate(r, approval);
+        var safety = d.Verdict switch { Verdict.Allow => "allow", Verdict.Ask => "confirm", _ => "block" };
+        Log(id, d.Verdict switch { Verdict.Allow => "allowed", Verdict.Ask => "asked", _ => "denied" }, r.Capability, r.Origin, r.Trigger, r.Objective, new { args = DostTrace.Redact(Canonical(r.Args)), summary = DostTrace.Redact(summary), d.Reason, approval });
+        if (d.Verdict == Verdict.Deny)
+        {
+            DostTrace.Record(db, clock.Now, id, goal, planned, "unknown", target, safety, approval != null, "denied: " + d.Reason, null, Ms());
+            return new(false, d.Reason, Denied: true);
+        }
+        if (d.Verdict == Verdict.Ask)
+        {
+            var a = Request(r, summary, d.Reason);
+            DostTrace.Record(db, clock.Now, id, goal, planned, "unknown", target, safety, false, "awaiting_approval", null, Ms());
+            return new(false, d.Reason, Approval: a.Id);
+        }
+        using var both = CancellationTokenSource.CreateLinkedTokenSource(cancel, Stop);
+        Outcome o;
+        try { o = await execute(both.Token); }
+        catch (OperationCanceledException) { o = new(false, _halted ? "Stopped by you." : "Cancelled."); }
+        catch (Exception e) { o = new(false, e.Message); }
+        var method = DostTrace.MethodFrom(o.Evidence == null ? "" : Json.Write(o.Evidence), r.Capability);
+        DostTrace.Record(db, clock.Now, id, goal, planned, method, target, safety, approval != null,
+            o.Ok ? o.Verified ? "verified" : "done-unverified" : "failed: " + o.Message,
+            o.Ok ? o.Verified : false, Ms());
+        Log(id, o.Ok ? o.Verified ? "verified" : "done-unverified" : "failed", r.Capability, r.Origin, r.Trigger, r.Objective, new { o.Message, o.Evidence });
+        events.Publish("action.finished", new { id, r.Capability, summary, o.Ok, o.Verified, o.Message }, r.Origin, "guardian");
+        return o;
+    }
+
+'@
+Patch-Span $guardianFile '    /// <summary>Runs an action through the full path: decide, record, execute, verify, record.</summary>' '    void Log(' $runNew 'guardian run trace'
+# state_look epoch/source/summary trace ko de, agla action usi epoch par.
+Patch-Once $toolsFile 'var json = await DostState.GetState(k.Hands, k.Presence, k.Guardian.Halted, run.Recent, run.Presses, c);' 'var json = await DostState.GetState(k.Hands, k.Presence, k.Guardian.Halted, run.Recent, run.Presses, c); try { var st = JsonDocument.Parse(json).RootElement; var aw = st.GetProperty("active_window"); DostTrace.NoteState(st.GetProperty("epoch").GetInt64(), st.Str("source") ?? "", (aw.Str("app") ?? "") + " | " + (aw.Str("title") ?? "")); } catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { }' 'state epoch trace ko'
+# Vision alag method gintee mein, latency ke saath.
+Patch-Once $toolsFile 'var seen = await DostVision.Look(k, q, c);' 'var visionAt = DateTime.UtcNow; var seen = await DostVision.Look(k, q, c); DostTrace.Record(k.Db, k.Clock.Now, Ids.New("act"), run.Recent, "screen_vision [screen.read]", "vision", q, "allow", false, seen == null ? "failed" : "done", seen != null, (long)(DateTime.UtcNow - visionAt).TotalMilliseconds);' 'vision trace'
+# screen_look uia/ocr gintee, aur andar wala vision fallback bhi.
+Patch-Once $toolsFile 'var sight = await k.Hands.Look(f.Handle, c, true, true); var text = Seen(sight);' 'var sight = await k.Hands.Look(f.Handle, c, true, true); var text = Seen(sight); DostTrace.Record(k.Db, k.Clock.Now, Ids.New("act"), run.Recent, "screen_look [screen.read]", sight.All.Any(t => t.Method == "uia") ? "uia" : sight.All.Any(t => t.Method == "ocr") ? "ocr" : "win32", sight.Title, "allow", false, "done", true, sight.Ms);' 'screen look trace'
+Patch-Once $toolsFile 'if (vis != null) text +=' 'if (vis != null) DostTrace.Record(k.Db, k.Clock.Now, Ids.New("act"), run.Recent, "screen_vision fallback [screen.read]", "vision", sight.Title, "allow", false, "done", true, 0); if (vis != null) text +=' 'vision fallback trace'
+# Trace dekhna aur correction likhna dost ke tools se.
+$traceTools = @'
+new("trace_look", "Show the trace of recent actions: goal, epoch, planned action, method (uia/ocr/vision/sendinput/api), target, safety class, whether the user approved, result, verifier pass or fail, latency in ms, and any user correction. Also counts methods and reports the vision fallback rate. Call this when he asks trace dikhao, aakhri kaam kya kiya, kitna waqt laga, method kya tha, or vision kitna use hua. Tell him the last actions with method, latency and verifier exactly as shown, never inventing a number.", Obj(new { limit = new { type = "integer", description = "how many recent actions, default 10" } }), (e, _) =>
+{
+    run.Private = true;
+    return Task.FromResult(DostTrace.Recent(k.Db, (int)(e.Num("limit") ?? 10)));
+}),
+new("trace_correct", "Save the owner correction in the trace when he stops you, says that was wrong, or tells you how it should have been done. This is the most valuable learning data. Never put a password, token or OTP in the note.", Obj(new { note = S("what he corrected and why, in his words") }, "note"), (e, _) =>
+{
+    DostTrace.Correction(k.Db, k.Clock.Now, Need(e, "note"));
+    return Task.FromResult("Correction trace mein save ho gayi hai.");
+}),
+'@
+Patch-Once $toolsFile 'new("windows_list",' ($traceTools.TrimEnd() + "`n            new(`"windows_list`",") 'trace tools'
+Patch-Once $toolsFile '"state_look" => "Looking at the screen"' '"state_look" => "Looking at the screen", "trace_look" => "Checking the trace"' 'trace doing label'
+# User roke ya approval mana kare to correction trace mein.
+Patch-Once $assistantFile 'if (i?.Name == "stop") { Interrupt();' 'if (i?.Name == "stop") { DostTrace.Correction(k.Db, k.Clock.Now, "user ne kaam roka: " + text); Interrupt();' 'stop correction'
+Patch-Once $assistantFile 'if (!yes) { _resume.TryRemove(id, out _); _rest = null;' 'if (!yes) { DostTrace.Correction(k.Db, k.Clock.Now, "user ne approval mana kiya: " + a.Summary); _resume.TryRemove(id, out _); _rest = null;' 'decline correction'
+# Persona: trace poochhay to trace_look, theek karay to trace_correct.
+$tracePersonaOld = 'Approval is only for deleting, sending, paying, publishing, installing or changing a sensitive setting.'
+$tracePersonaNew = $tracePersonaOld + ' Trace: when he asks trace dikhao, aakhri kaam kya kiya, kitna waqt laga or method kya tha, call trace_look and tell him the last actions with method, latency, verifier and epoch exactly as shown. When he stops you or corrects you, call trace_correct with his correction so it is saved, and never put a secret in it.'
+Patch-Once $assistantFile $tracePersonaOld $tracePersonaNew 'trace persona chat'
+Patch-Once $convFile $tracePersonaOld $tracePersonaNew 'trace persona voice'
+Write-Host 'trace bundle lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

@@ -1,0 +1,181 @@
+// Trace (Part 2, 0.9.29): har action ka saaf record plan walay
+// fields mein - goal, epoch, state_summary, source, planned_action,
+// method, target, safety_class, user_approved, result, verifier_pass,
+// latency_ms, user_correction. Ledger hash-chain waisa hi rehta hai,
+// ye us ke saath wali trace table hai jo parhna aur ginna asaan hai.
+// Secret kabhi save nahi hota: har string Redact se guzar kar jati hai.
+using System.Text.RegularExpressions;
+using Itachi.Core.Store;
+
+namespace Itachi.Core.Guardian;
+
+public static class DostTrace
+{
+    static readonly object Gate = new();
+    static long _epoch;
+    static string _source = "";
+    static string _summary = "";
+    static bool _ready;
+
+    /// <summary>Part 1 state_look har dafa yahan epoch/source/summary
+    /// chhor jata hai, taake agla action usi epoch ke saath trace ho.</summary>
+    public static void NoteState(long epoch, string source, string summary)
+    {
+        lock (Gate) { _epoch = epoch; _source = source ?? ""; _summary = Cut(summary, 300); }
+    }
+
+    static (long Epoch, string Source, string Summary) Current()
+    {
+        lock (Gate) return (_epoch, _source, _summary);
+    }
+
+    static string Cut(string? s, int n) => s is not { Length: > 0 } ? "" : s.Length > n ? s[..n] : s;
+
+    // Central redact: password/token/OTP/secret ki value gayab,
+    // sirf [redacted] rehta hai. JSON ke andar bhi chalta hai kyunke
+    // badli hui value mein quote nahi hota.
+    static readonly Regex Labelled = new(
+        "(?i)(password|passcode|passwd|pin|otp|cvv|cvc|api[\\s_-]?key|access[\\s_-]?token|auth[\\s_-]?token|refresh[\\s_-]?token|bearer|secret|private[\\s_-]?key|seed[\\s_-]?phrase|recovery[\\s_-]?code|client[\\s_-]?secret)(\\s*\"?\\s*[:=]\\s*\"?|\\s+(?:is|hai)\\s+|\\s+)([^\\s\",}\\]]{3,})",
+        RegexOptions.Compiled);
+    static readonly Regex Tokens = new(
+        "(sk-(proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|GOCSPX-[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,})",
+        RegexOptions.Compiled);
+    static readonly Regex Cardish = new("\\b(?:\\d[ -]?){12,18}\\d\\b", RegexOptions.Compiled);
+    static readonly Regex LongNumber = new("\\b\\d{12,19}\\b", RegexOptions.Compiled);
+
+    public static string Redact(string? s)
+    {
+        if (s is not { Length: > 0 }) return "";
+        var t = Tokens.Replace(s, "[redacted]");
+        t = Labelled.Replace(t, m => m.Groups[1].Value + m.Groups[2].Value + "[redacted]");
+        t = Cardish.Replace(t, m =>
+        {
+            var digits = new string(m.Value.Where(char.IsDigit).ToArray());
+            return digits.Length is >= 13 and <= 19 ? "[redacted]" : m.Value;
+        });
+        t = LongNumber.Replace(t, "[redacted]");
+        return t;
+    }
+
+    static void Ensure(Db db)
+    {
+        lock (Gate)
+        {
+            if (_ready) return;
+            db.Exec("CREATE TABLE IF NOT EXISTS trace(seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, goal TEXT NOT NULL, epoch INTEGER NOT NULL, state_summary TEXT NOT NULL, source TEXT NOT NULL, planned_action TEXT NOT NULL, method TEXT NOT NULL, target TEXT NOT NULL, safety_class TEXT NOT NULL, user_approved INTEGER NOT NULL, result TEXT NOT NULL, verifier_pass INTEGER, latency_ms INTEGER NOT NULL, user_correction TEXT NOT NULL)");
+            db.Exec("CREATE INDEX IF NOT EXISTS ix_trace_method ON trace(method, at)");
+            db.Exec("CREATE INDEX IF NOT EXISTS ix_trace_action ON trace(action)");
+            _ready = true;
+        }
+    }
+
+    /// <summary>Ek step trace mein. Har field redact aur cut hokar jata hai.</summary>
+    public static void Record(Db db, DateTimeOffset at, string action, string goal, string planned,
+        string method, string target, string safety, bool approved, string result, bool? verifier,
+        long latencyMs, string correction = "")
+    {
+        try
+        {
+            Ensure(db);
+            var (epoch, source, summary) = Current();
+            db.Exec("INSERT INTO trace(at,action,goal,epoch,state_summary,source,planned_action,method,target,safety_class,user_approved,result,verifier_pass,latency_ms,user_correction) VALUES($at,$action,$goal,$epoch,$summary,$source,$planned,$method,$target,$safety,$approved,$result,$verifier,$latency,$correction)",
+                new
+                {
+                    at,
+                    action = Cut(action, 80),
+                    goal = Cut(Redact(goal), 300),
+                    epoch,
+                    summary = Cut(Redact(summary), 300),
+                    source = Cut(source, 20),
+                    planned = Cut(Redact(planned), 300),
+                    method = Cut(method, 20),
+                    target = Cut(Redact(target), 200),
+                    safety = Cut(safety, 20),
+                    approved,
+                    result = Cut(Redact(result), 300),
+                    verifier,
+                    latency = Math.Max(0, latencyMs),
+                    correction = Cut(Redact(correction), 300),
+                });
+        }
+        catch (Exception) { /* trace fail ho to asal kaam na rukay */ }
+    }
+
+    /// <summary>User ne roka ya theek kiya: wajah trace mein, pichlay
+    /// kaam ke goal ke saath. Ye sab se qeemti seekhnay wala data hai.</summary>
+    public static void Correction(Db db, DateTimeOffset at, string why)
+    {
+        var goal = "";
+        try
+        {
+            Ensure(db);
+            goal = db.Scalar("SELECT goal FROM trace ORDER BY seq DESC LIMIT 1") as string ?? "";
+        }
+        catch (Exception) { }
+        Record(db, at, Ids.New("act"), goal, "user_correction", "owner", "", "allow", false,
+            "correction", null, 0, why);
+    }
+
+    /// <summary>Evidence se method: uia / ocr / vision alag alag, taake
+    /// vision fallback rate ginna mumkin ho.</summary>
+    public static string MethodFrom(string evidenceJson, string capability)
+    {
+        var e = evidenceJson ?? "";
+        if (e.Contains("\"found\":\"ocr\"")) return "ocr";
+        if (e.Contains("\"found\":\"uia\"")) return "uia";
+        if (e.Contains("\"how\":\"its own action\"")) return "uia";
+        if (e.Contains("\"how\":\"a click\"")) return "sendinput";
+        if (capability is "screen.read") return "uia";
+        if (capability.EndsWith(".read") || capability.Contains("mail") || capability.Contains("calendar")
+            || capability.Contains("drive") || capability.Contains("youtube") || capability.Contains("sheets"))
+            return "api";
+        return "unknown";
+    }
+
+    /// <summary>Args JSON se target ka chhota naam, redact ke saath.</summary>
+    public static string TargetFrom(string argsJson, string summary)
+    {
+        var a = argsJson ?? "";
+        foreach (var key in new[] { "press", "app", "host", "title", "name", "text" })
+        {
+            var m = Regex.Match(a, "\"" + key + "\"\\s*:\\s*\"([^\"]{1,120})\"");
+            if (m.Success) return Cut(Redact(m.Groups[1].Value), 120);
+        }
+        return Cut(Redact(summary), 120);
+    }
+
+    /// <summary>Aakhri actions parh kar dena: method, latency, verifier,
+    /// epoch, correction, aur vision fallback rate.</summary>
+    public static string Recent(Db db, int limit)
+    {
+        Ensure(db);
+        limit = Math.Clamp(limit, 1, 50);
+        var rows = db.Query("SELECT * FROM trace ORDER BY seq DESC LIMIT $limit", new { limit }, r => new
+        {
+            At = r.Time("at"),
+            Goal = r.Str("goal"),
+            Epoch = r.Int("epoch"),
+            Source = r.Str("source"),
+            Planned = r.Str("planned_action"),
+            Method = r.Str("method"),
+            Target = r.Str("target"),
+            Safety = r.Str("safety_class"),
+            Approved = r.Bool("user_approved"),
+            Result = r.Str("result"),
+            Verifier = r.IntN("verifier_pass"),
+            Latency = r.Int("latency_ms"),
+            Correction = r.Str("user_correction"),
+        });
+        if (rows.Count == 0) return "Trace khaali hai, abhi koi action record nahi hua.";
+        var counts = db.Query("SELECT method, COUNT(*) AS n FROM trace GROUP BY method", null,
+            r => (Method: r.Str("method"), N: r.Int("n"))).ToDictionary(x => x.Method, x => x.N);
+        long Get(string m) => counts.TryGetValue(m, out var n) ? n : 0;
+        var seen = Get("uia") + Get("ocr") + Get("vision");
+        var rate = seen == 0 ? "abhi ginna mumkin nahi" : Math.Round(100.0 * Get("vision") / seen) + "%";
+        var lines = rows.Select(x =>
+            $"{x.At.LocalDateTime:d MMM h:mm tt} | epoch {x.Epoch} | {x.Planned} | method {x.Method} | target {x.Target} | safety {x.Safety}{(x.Approved ? " (user approved)" : "")} | result {x.Result} | verifier {(x.Verifier == null ? "n/a" : x.Verifier == 1 ? "pass" : "fail")} | {x.Latency} ms"
+            + (x.Correction.Length > 0 ? $" | correction: {x.Correction}" : ""));
+        return "Aakhri trace (naya pehle):\n" + string.Join("\n", lines)
+            + $"\nMethod gintee: uia {Get("uia")}, ocr {Get("ocr")}, vision {Get("vision")}, sendinput {Get("sendinput")}, api {Get("api")}. Vision fallback rate: {rate} (target 30% se kam).";
+    }
+}
