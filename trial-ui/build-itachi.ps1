@@ -1533,6 +1533,62 @@ Patch-Once $convFile $appsPersonaOld $appsPersonaNew 'cdp com persona voice'
 Write-Host 'cdp com lag gaya'
 Write-Host 'part8 tayyar, packaging shuru'
 
+
+# --- Background kaam dikhai (0.9.40) ---
+# Overlay patli line halat bataye: neela soch raha, hara kaam kar
+# raha, peela approval intezar, laal atka/fail, tick khatam.
+# Ek chhoti line maujooda qadam aur guzra waqt, Stop hamesha
+# nazar aye jab kaam chal raha ho. Cockpit aur mobile ek hi
+# Activity list. Asal halat trace/state walay asal tool se,
+# fake progress nahi, qadam gintee sirf jab asal steps pata hon.
+Copy-Item (Join-Path $here 'awareness\DostActivity.cs.txt') (Join-Path $root 'src\Itachi.Service\DostActivity.cs') -Force
+$kernelFile40 = Join-Path $root 'src\Itachi.Service\Kernel.cs'
+$assistantFile40 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$convFile40 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$progFile40 = Join-Path $root 'src\Itachi.Service\Program.cs'
+$ambientFile40 = Join-Path $root 'src\Itachi.Shell\Ambient.cs'
+$shellAppFile40 = Join-Path $root 'src\Itachi.Shell\App.cs'
+$spatialActs40 = Join-Path $root 'src\Itachi.Spatial\Acts.cs'
+$spatialKinds40 = Join-Path $root 'src\Itachi.Spatial\Kinds.cs'
+Patch-Once $kernelFile40 'public Assistant Assistant { get; }' 'public DostActivity Activity { get; } public Assistant Assistant { get; }' 'activity kernel property'
+Patch-Once $kernelFile40 'Hands = new(new PipePointer(Pipe)); Assistant = new(this);' 'Activity = new(this); Hands = new(new PipePointer(Pipe)); Assistant = new(this);' 'activity kernel banao'
+Patch-Once $assistantFile40 'public void Interrupt() { _run.Cancel();' 'public void Interrupt() { k.Activity.FinishCurrent("stopped", "User ne roka"); _run.Cancel();' 'stop par activity ruki'
+Patch-Once $assistantFile40 'DostKill.SetWorking(true);' 'var actId = k.Activity.Begin(text, via); DostKill.SetWorking(true);' 'kaam shuru activity'
+Patch-Once $assistantFile40 'k.Mood("idle"); k.TalkingUntil' 'k.Activity.Finish(actId, r.Approval != null ? "waiting" : !r.Ok ? "failed" : r.Text.StartsWith("Ruk gaya") || r.Text.StartsWith("Stopped") ? "stopped" : "done", r.Approval != null ? "Approval ka intezar" : r.Text); k.Mood("idle"); k.TalkingUntil' 'kaam khatam activity halat'
+Patch-Once $assistantFile40 '_resume[id] = a => k.Guardian.Run(q, summary, f, a);' 'k.Activity.WaitingCurrent(summary); _resume[id] = a => k.Guardian.Run(q, summary, f, a);' 'approval par peela intezar'
+Patch-Once $assistantFile40 'if (!yes) { DostTrace.Correction' 'if (!yes) { k.Activity.FinishCurrent("stopped", "User ne approval mana kiya: " + a.Summary); DostTrace.Correction' 'mana par activity ruki'
+Patch-Once $assistantFile40 'var o = await go(id);' 'k.Activity.StepCurrent(a.Summary); var o = await go(id); if (!o.Ok) k.Activity.FinishCurrent("failed", o.Message); else if (!(_rest is { } rr && rr.Approval == id)) k.Activity.FinishCurrent("done", o.Message);' 'approval ke baad activity natija'
+Patch-Once $assistantFile40 'var d = Tools.Doing(n);' 'var d = Tools.Doing(n); k.Activity.StepCurrent(d, did.Count + 1);' 'asal tool qadam activity'
+Patch-Once $assistantFile40 'return new(t, shown ?? (t.Length > 150 ? Read(t) : Note(t, s: 10)), lang, "deep", deep, ask);' 'return new(t, shown ?? (t.Length > 150 ? Read(t) : Note(t, s: 10)), lang, "deep", deep, ask, Ok: run.Failed == 0);' 'deep fail asal halat'
+Patch-Once $convFile40 'k.Core("open", Tools.Doing(n));' 'k.Core("open", Tools.Doing(n)); k.Activity.StepCurrent(Tools.Doing(n));' 'call tool qadam activity'
+Patch-Once $convFile40 'catch (TimeoutException) { k.Guardian.SoftStop("tool timeout");' 'catch (TimeoutException) { k.Activity.FinishCurrent("failed", n + " atak gaya tha, rok diya hai"); k.Guardian.SoftStop("tool timeout");' 'tool timeout laal wajah'
+Patch-Once $convFile40 '_calling = false; k.Guardian.SoftStop("tool watchdog");' '_calling = false; k.Activity.FinishCurrent("failed", "Kaam atak gaya tha, rok diya hai"); k.Guardian.SoftStop("tool watchdog");' 'watchdog laal wajah'
+Patch-Once $progFile40 'public void SoftEmergency(string how) { k.Guardian.SoftStop(how);' 'public void SoftEmergency(string how) { k.Activity.FinishCurrent("stopped", how); k.Guardian.SoftStop(how);' 'soft stop activity'
+Patch-Once $progFile40 'public void Emergency(string how) { k.Guardian.EmergencyStop(how);' 'public void Emergency(string how) { k.Activity.FinishCurrent("stopped", how); k.Guardian.EmergencyStop(how);' 'emergency activity'
+Patch-Once $progFile40 'k.On("settings.open",' 'k.On("activity.open", _ => { k.Show(new Scene("mission", [new Agenda(k.Activity.AgendaItems(), "Activity - chal raha / ho gaya")], null, 0)); return Done; }); k.On("settings.open",' 'cockpit activity panel'
+Patch-Once $phoneFile 'snap.Mood, snap.Memory })' 'snap.Mood, snap.Memory, snap.Activity })' 'mobile activity seal'
+Patch-Once $phoneFile 'string Mood, string Memory);' 'string Mood, string Memory, object[] Activity);' 'mobile activity record'
+Patch-Once $phoneFile 'DostMemory.Summary(K));' 'DostMemory.Summary(K), K.Activity.Snapshot());' 'mobile activity snapshot'
+# Overlay line: halat ke rang, ITACHI shakl wahi.
+Patch-Once $ambientFile40 'public enum Mood { Idle, Listening, Thinking, Speaking, Attention, Paused, Hidden }' 'public enum Mood { Idle, Listening, Thinking, Speaking, Attention, Paused, Hidden, Working, Waiting, Failed, Done }' 'activity mood qismein'
+Patch-Once $ambientFile40 'Mood.Thinking => (14, .35f, Ink.Ice), Mood.Attention => (9, .95f, Ink.Amber),' 'Mood.Thinking => (14, .95f, Ink.Signal), Mood.Working => (16, .95f, Ink.Good), Mood.Waiting => (12, .95f, Ink.Amber), Mood.Failed => (12, .95f, new(.92f, .25f, .22f, 1)), Mood.Done => (18, .95f, Ink.Good), Mood.Attention => (9, .95f, Ink.Amber),' 'line halat rang'
+Patch-Once $ambientFile40 'if (m == Mood.Thinking && !_still)' '_runner.Brush = _gpu.Compositor.CreateColorBrush(Ink.Ui(ink)); if (m is Mood.Thinking or Mood.Working && !_still)' 'ghoomta nishan soch aur kaam'
+Patch-Once $ambientFile40 'var x = W * _s / 2; var r = 14 * Pitch * _s - 11 * _s;' 'var x = W * _s / 2; var r = (m == Mood.Working ? 16 : 14) * Pitch * _s - 11 * _s;' 'kaam par line halki chamkay'
+# Shell: activity event, ek chhoti line qadam + waqt, Stop dabana.
+Patch-Once $shellAppFile40 'SceneView? _view;' 'SceneView? _view; OverlayWindow? _actHit;' 'stop hit field'
+Patch-Once $shellAppFile40 'case "caption": Caption' 'case "activity": ActivityLine(d); break; case "caption": Caption' 'activity event shell'
+Patch-Once $shellAppFile40 'void Show(Scene raw)' 'void ActivityLine(JsonElement d) { var state = d.Str("state") ?? "idle"; var active = d.Bool("active") == true; _mood = state switch { "thinking" => Mood.Thinking, "working" => Mood.Working, "waiting" => Mood.Waiting, "failed" or "stopped" => Mood.Failed, "done" => Mood.Done, _ => Mood.Idle }; if (!_line.Open) _ambient.Set(Effective()); var no = (int)(d.Num("stepNo") ?? 0); var total = (int)(d.Num("stepTotal") ?? 0); var mark = state switch { "done" => "[tick] ", "failed" => "[x] ", "waiting" => "[?] ", "stopped" => "[stop] ", _ => "" }; var line = mark + (no > 0 ? "Qadam " + no + (total > 0 ? " of " + total : "") + " - " : "") + (d.Str("step") ?? "") + ((d.Str("elapsed") ?? "").Length > 0 ? "  " + d.Str("elapsed") : "") + (active ? "   [Stop]" : ""); if (state != "idle") Caption(false, line, false); if (active && _actHit == null) { var cx = _screen.W / _screen.Scale / 2; _actHit = Press(new Hot("stop", cx + 150, 34, 86, 34)); } else if (!active && _actHit != null) { _actHit.Dispose(); _actHit = null; } } void Show(Scene raw)' 'activity chhoti line stop'
+Patch-Once $shellAppFile40 'case Native.WM_LBUTTONUP: Decide(h.Id.Split('':'')[0]); return 0;' 'case Native.WM_LBUTTONUP: if (h.Id == "stop") _ = Send("stop"); else Decide(h.Id.Split('':'')[0]); return 0;' 'stop button asal dabay'
+# Cockpit: Activity dock button, activity event par qadam, Steps Stop.
+Patch-Once $hudFile '("chat", "\uE8BD", "Chat")' '("activity", "\uE823", "Activity"), ("chat", "\uE8BD", "Chat")' 'dock activity button'
+Patch-Once $actsFile 'case "chat":' 'case "activity": if (_online) _ = Send("activity.open"); else return "the core isn''t connected"; break; case "chat":' 'activity button act'
+Patch-Once $spatialActs40 'case "task":' 'case "activity": { var st = d.Str("state") ?? "idle"; var no = (int)(d.Num("stepNo") ?? 0); var tot = (int)(d.Num("stepTotal") ?? 0); _step = (st == "done" ? "[tick] " : st is "failed" or "stopped" ? "[x] " : st == "waiting" ? "[?] " : "") + (no > 0 ? "Qadam " + no + (tot > 0 ? " of " + tot : "") + " - " : "") + (d.Str("step") ?? "") + ((d.Str("elapsed") ?? "").Length > 0 ? "  " + d.Str("elapsed") : ""); _said = ""; _capAge = 0; _cap.To = st == "idle" ? 0 : 1; _capTill = d.Bool("active") == true ? 0 : (float)_now + 6; if (st is "thinking" or "working" or "waiting") _eye.Set(State.Thinking); else if (_eye.State == State.Thinking) _eye.Set(State.Ambient); Home(); break; } case "task":' 'cockpit activity halat'
+Patch-Once $spatialKinds40 'public override void Build() { W = 372; H = 62 + T.Set(Title, Role.Title, 20, W - 70, 2).H + 14 + Items.Length * 34 + 14; }' 'public override void Build() { W = 372; H = 62 + T.Set(Title, Role.Title, 20, W - 70, 2).H + 14 + Items.Length * 34 + (State == "working" ? 66 : 14); }' 'steps stop jagah'
+Patch-Once $spatialKinds40 'Text(Items[i], Role.Body, 16.5f, x + 32, y - 12, W - 100, now ? halt ? Tone.Amber : Tone.Ice : done ? Tone.Mist : Tone.Faint, .22f + i * .07f, 1);' 'Text(Items[i], Role.Body, 16.5f, x + 32, y - 12, W - 100, now ? halt ? Tone.Amber : Tone.Ice : done ? Tone.Mist : Tone.Faint, .22f + i * .07f, 1); if (i == Items.Length - 1 && State == "working") Button("stop", "Stop", x, H - 54, 110, 38, .5f, false, Tone.Amber);' 'steps stop button'
+Patch-Once $swFile 'const V = "itachi-6"' 'const V = "dost-0940"' 'mobile cache taza activity'
+Write-Host 'background activity dikhai lag gayi'
+
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

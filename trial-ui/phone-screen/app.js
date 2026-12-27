@@ -33,6 +33,19 @@ function draw() {
     row.append(no, yes); card.append(row); return card;
   }));
 
+  // Activity: PC wali wohi list, halat rang se, qadam aur guzra waqt.
+  const actItems = s?.activity ?? [];
+  const actState = a => a.state === "thinking" ? "Soch raha hai" : a.state === "working" ? "Kaam kar raha hai" : a.state === "waiting" ? "Approval ka intezar" : a.state === "failed" ? "Atak gaya" : a.state === "stopped" ? "Ruk gaya" : "Ho gaya";
+  const actElapsed = a => { const end = a.ended > 0 ? a.ended : Date.now(); const sec = Math.max(0, Math.floor((end - a.started) / 1000)); return sec < 60 ? sec + "s" : Math.floor(sec / 60) + "m " + (sec % 60) + "s"; };
+  $("activity").replaceChildren(...(actItems.length ? [el("div", "Activity", "act-head"), ...actItems.slice(0, 5).map(a => {
+    const card = el("article", null, "act-card " + a.state);
+    const top = el("div", null, "act-top");
+    const title = el("div", null, "act-title"); title.append(el("span", null, "act-dot"), document.createTextNode((a.state === "done" ? "\u2713 " : "") + a.title));
+    top.append(title, el("span", actElapsed(a), "act-time"));
+    const step = (a.stepNo > 0 ? "Qadam " + a.stepNo + (a.stepTotal > 0 ? " of " + a.stepTotal : "") + " - " : "") + actState(a) + " - " + a.step;
+    card.append(top, el("div", step, "act-step"));
+    return card;
+  })] : []));
   const hero = $("hero"); if (hero) hero.hidden = (s?.chat?.length || 0) > 0;
   const moodSel = $("callMood"); if (moodSel && s?.mood && moodSel.value !== s.mood) moodSel.value = s.mood;
   // Chat: ek hi guftagu, PC+phone+voice+WhatsApp, aakhri 50 snapshot se.

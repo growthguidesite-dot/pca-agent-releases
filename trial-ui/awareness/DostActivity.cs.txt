@@ -1,0 +1,166 @@
+// Background kaam dikhai (0.9.40): asal halat ek jagah se overlay
+// line, cockpit Activity aur mobile snapshot ko jati hai. Fake
+// progress nahi: qadam wohi jo asal tool chal raha hai, qadam
+// gintee sirf jab asal steps pata hon, warna sirf qadam ka naam.
+// Halat: thinking neela, working hara, waiting peela approval ya
+// jawab ka intezar, failed laal wajah ke saath, done tick, stopped.
+using Itachi.Core.Guardian;
+using Itachi.Core.Mind;
+
+namespace Itachi.Service;
+
+public sealed class DostActivity(Kernel k)
+{
+    sealed class Item
+    {
+        public string Id = "", Title = "", State = "thinking", Step = "Soch raha hoon", Why = "", Via = "";
+        public long Started, Ended;
+        public int StepNo, StepTotal;
+    }
+
+    readonly object _gate = new();
+    readonly List<Item> _items = [];
+    int _seq;
+    Timer? _timer;
+
+    static string Clean(string? s, int n)
+    {
+        var t = DostTrace.Redact((s ?? "").ReplaceLineEndings(" ").Trim());
+        return t.Length <= n ? t : t[..(n - 1)].TrimEnd() + "...";
+    }
+
+    static bool Active(Item i) => i.State is "thinking" or "working" or "waiting";
+    long Now() => k.Clock.Now.ToUnixTimeMilliseconds();
+
+    public string Begin(string title, string via)
+    {
+        Item item;
+        lock (_gate)
+        {
+            item = new Item { Id = "act" + (++_seq), Title = Clean(title, 90), Via = Clean(via, 20), Started = Now() };
+            if (item.Title.Length == 0) item.Title = "Kaam";
+            _items.Insert(0, item);
+            if (_items.Count > 12) _items.RemoveRange(12, _items.Count - 12);
+        }
+        Push();
+        return item.Id;
+    }
+
+    Item? Find(string? id)
+    {
+        lock (_gate) return id is { Length: > 0 } ? _items.FirstOrDefault(i => i.Id == id) : _items.FirstOrDefault(Active);
+    }
+
+    public void Step(string? id, string step, int stepNo = 0, int stepTotal = 0)
+    {
+        var item = Find(id); if (item == null) return;
+        lock (_gate)
+        {
+            if (!Active(item)) return;
+            item.State = "working"; item.Step = Clean(step, 90);
+            if (stepNo > 0) item.StepNo = stepNo;
+            if (stepTotal > 0) item.StepTotal = stepTotal;
+        }
+        Push();
+    }
+
+    public void StepCurrent(string step, int stepNo = 0, int stepTotal = 0) => Step(null, step, stepNo, stepTotal);
+
+    public void Waiting(string? id, string why)
+    {
+        var item = Find(id); if (item == null) return;
+        lock (_gate) { if (!Active(item)) return; item.State = "waiting"; item.Step = "Approval ka intezar"; item.Why = Clean(why, 160); }
+        Push();
+    }
+
+    public void WaitingCurrent(string why) => Waiting(null, why);
+
+    public void Finish(string? id, string state, string why = "")
+    {
+        var item = Find(id); if (item == null) return;
+        lock (_gate)
+        {
+            if (!Active(item) && state != "waiting") return;
+            item.State = state is "done" or "failed" or "stopped" or "waiting" ? state : "done";
+            item.Why = Clean(why, 200);
+            item.Step = item.State switch
+            {
+                "done" => "Ho gaya",
+                "failed" => item.Why.Length > 0 ? item.Why : "Atak gaya",
+                "stopped" => item.Why.Length > 0 ? item.Why : "Ruk gaya",
+                _ => "Approval ka intezar",
+            };
+            if (item.State != "waiting") item.Ended = Now();
+        }
+        Push();
+    }
+
+    public void FinishCurrent(string state, string why = "") => Finish(null, state, why);
+
+    static string Elapsed(Item i, long now)
+    {
+        var sec = Math.Max(0, ((i.Ended > 0 ? i.Ended : now) - i.Started) / 1000);
+        return sec < 60 ? sec + "s" : sec / 60 + "m " + sec % 60 + "s";
+    }
+
+    object Row(Item i, long now) => new
+    {
+        id = i.Id, title = i.Title, state = i.State, step = i.Step, why = i.Why, via = i.Via,
+        started = i.Started, ended = i.Ended, elapsed = Elapsed(i, now),
+        stepNo = i.StepNo, stepTotal = i.StepTotal, active = Active(i),
+    };
+
+    public object[] Snapshot()
+    {
+        var now = Now();
+        lock (_gate) return [.. _items.Take(8).Select(i => Row(i, now))];
+    }
+
+    public AgendaItem[] AgendaItems()
+    {
+        var now = Now();
+        lock (_gate)
+        {
+            if (_items.Count == 0)
+                return [new AgendaItem("Abhi koi kaam nahi chal raha", null, "Kaam do, yahin halat, qadam aur waqt nazar ayega.", "normal")];
+            return [.. _items.Take(5).Select(i => new AgendaItem(
+                (i.State switch { "done" => "[tick] ", "failed" => "[x] ", "waiting" => "[?] ", "stopped" => "[stop] ", _ => "[...] " }) + i.Title,
+                Elapsed(i, now),
+                (i.StepNo > 0 ? "Qadam " + i.StepNo + (i.StepTotal > 0 ? " of " + i.StepTotal : "") + " - " : "") + i.Step + (i.Via.Length > 0 ? " (" + i.Via + ")" : ""),
+                i.State switch { "done" => "good", "failed" or "waiting" => "warn", _ => "normal" }))];
+        }
+    }
+
+    void Push()
+    {
+        object payload; bool anyActive;
+        var now = Now();
+        lock (_gate)
+        {
+            var cur = _items.FirstOrDefault(Active) ?? _items.FirstOrDefault();
+            anyActive = cur != null && Active(cur);
+            payload = new
+            {
+                state = cur?.State ?? "idle",
+                title = cur?.Title ?? "",
+                step = cur?.Step ?? "Koi kaam nahi chal raha",
+                why = cur?.Why ?? "",
+                elapsed = cur == null ? "" : Elapsed(cur, now),
+                stepNo = cur?.StepNo ?? 0,
+                stepTotal = cur?.StepTotal ?? 0,
+                active = anyActive,
+                items = _items.Take(8).Select(i => Row(i, now)).ToArray(),
+            };
+        }
+        try { k.Pipe.Broadcast("activity", payload); } catch (Exception) { /* dikhai fail ho to kaam na rukay */ }
+        lock (_gate)
+        {
+            if (anyActive && _timer == null)
+                _timer = new Timer(_ => Push(), null, 1000, 1000);
+            else if (!anyActive && _timer != null)
+            {
+                _timer.Dispose(); _timer = null;
+            }
+        }
+    }
+}
