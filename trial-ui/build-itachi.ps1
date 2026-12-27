@@ -1125,6 +1125,38 @@ Patch-Once $assistantFile $filePersonaOld $filePersonaNew 'file persona chat'
 Patch-Once $convFile $filePersonaOld $filePersonaNew 'file persona voice'
 Write-Host 'file tools watcher bundle lag gaya'
 
+# --- Part 5 Kill switch mukammal (0.9.32) ---
+# Esc double-press par foran emergency stop, kaam ke doran user ka
+# asal mouse/keyboard takeover par bhi foran rukay, typing aur
+# lambay kaam ke doran bhi, sirf press se pehle nahi. Low-level
+# hooks injected flag dekhte hain: agent ka apna SendInput injected
+# hai, woh takeover nahi gina jata, sirf asal haath gina jata hai.
+# Ctrl+Alt+End, mobile/chat Stop barkarar. Rukne ki wajah trace
+# mein user_correction (emergency wala rasta pehle se likhta hai,
+# mobile Stop par ab yahan se bhi). Resume sirf owner.
+Copy-Item (Join-Path $here 'awareness\DostKill.cs.txt') (Join-Path $root 'src\Itachi.Hands\DostKill.cs') -Force
+$progFile5 = Join-Path $root 'src\Itachi.Service\Program.cs'
+Patch-Once $progFile5 '_keys = new Hotkeys((0x23, () => Emergency("Ctrl+Alt+End")));' '_keys = new Hotkeys((0x23, () => Emergency("Ctrl+Alt+End"))); DostKill.Start(how => Emergency(how));' 'kill switch start'
+Patch-Once $progFile5 'Everything is stopped. Say or type' 'Sab ruk gaya yaar. Wapas lanay ke liye resume kaho ya likho, Esc do dafa ya Stop se phir ruk jayega. Say or type' 'kill notice roman urdu'
+# Har PC action arm ho: press, type, keys, open, browse, scroll.
+Patch-Once $handsFile 'Guard(t.Window); if (!await Desk.Focus(t.Window, c)) return new(false, "I couldn''t bring that window to the front."); var short_ =' 'using var killArm = DostKill.Scope(); Guard(t.Window); if (!await Desk.Focus(t.Window, c)) return new(false, "I couldn''t bring that window to the front."); var short_ =' 'press kill arm'
+Patch-Once $handsFile 'if (Win.LastInput() != input) { pointer?.Clear(); return new(false, "You took over, so I stopped."); }' 'if (DostKill.TookOver() || Win.LastInput() != input) { pointer?.Clear(); return new(false, "You took over, so I stopped."); }' 'press takeover asal input'
+Patch-Once $handsFile 'var h = window != 0 ? window : Win.GetForegroundWindow(); Guard(h); IUIAutomationElement? el = null;' 'using var killArm = DostKill.Scope(); var h = window != 0 ? window : Win.GetForegroundWindow(); Guard(h); IUIAutomationElement? el = null;' 'type kill arm'
+Patch-Once $handsFile 'if (Win.GetForegroundWindow() != h) return new(false, "The window changed while I was typing, so I stopped.");' 'if (DostKill.TookOver()) return new(false, "You took over while I was typing, so I stopped."); if (Win.GetForegroundWindow() != h) return new(false, "The window changed while I was typing, so I stopped.");' 'type takeover check'
+Patch-Once $handsFile 'var names = combo.ToLowerInvariant()' 'using var killArm = DostKill.Scope(); var names = combo.ToLowerInvariant()' 'keys kill arm'
+Patch-Once $handsFile 'var q = Match.Norm(app);' 'using var killArm = DostKill.Scope(); var q = Match.Norm(app);' 'open kill arm'
+Patch-Once $handsFile 'var before = Desk.Front()?.Title; var started = Stopwatch.StartNew();' 'using var killArm = DostKill.Scope(); var before = Desk.Front()?.Title; var started = Stopwatch.StartNew();' 'browse kill arm'
+$sightFile5 = Join-Path $root 'src\Itachi.Hands\Sight.cs'
+Patch-Once $sightFile5 'Guard(window); if (!Win.GetWindowRect(window, out var r)) return new(false, "There''s no window to scroll.");' 'using var killArm = DostKill.Scope(); Guard(window); if (!Win.GetWindowRect(window, out var r)) return new(false, "There''s no window to scroll.");' 'scroll kill arm'
+# Mobile Stop bhi trace correction mein, wajah saaf.
+Patch-Once $phoneFile 'case "stop": { _screenLiveUntil = 0; K.Assistant.Interrupt();' 'case "stop": { _screenLiveUntil = 0; DostTrace.Correction(K.Db, K.Clock.Now, "user ne mobile Stop dabaa kar kaam roka"); K.Assistant.Interrupt();' 'mobile stop correction'
+# Persona: kill switch ka sach batao, resume sirf owner.
+$killPersonaOld = 'Files: create folders'
+$killPersonaNew = 'Kill switch: he can stop you instantly any time with Esc pressed twice, Ctrl+Alt+End, the Stop button on phone or chat, or simply by moving his mouse or using his keyboard while you work; your own injected input never counts as his takeover. When stopped that way, do not restart the task on your own and do not say ho gaya; only his resume brings you back. Files: create folders'
+Patch-Once $assistantFile $killPersonaOld $killPersonaNew 'kill persona chat'
+Patch-Once $convFile $killPersonaOld $killPersonaNew 'kill persona voice'
+Write-Host 'kill switch bundle lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
