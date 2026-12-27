@@ -1137,7 +1137,7 @@ Write-Host 'file tools watcher bundle lag gaya'
 Copy-Item (Join-Path $here 'awareness\DostKill.cs.txt') (Join-Path $root 'src\Itachi.Hands\DostKill.cs') -Force
 $progFile5 = Join-Path $root 'src\Itachi.Service\Program.cs'
 Patch-Once $progFile5 '_keys = new Hotkeys((0x23, () => Emergency("Ctrl+Alt+End")));' '_keys = new Hotkeys((0x23, () => Emergency("Ctrl+Alt+End"))); DostKill.Start(how => Emergency(how));' 'kill switch start'
-Patch-Once $progFile5 'Everything is stopped. Say or type' 'Sab ruk gaya yaar. Wapas lanay ke liye resume kaho ya likho, Esc do dafa ya Stop se phir ruk jayega. Say or type' 'kill notice roman urdu'
+Patch-Once $progFile5 'Everything is stopped. Say or type' 'Sab ruk gaya yaar. Hatana asaan hai: Resume button dabao, ya chalo / shuru karo kaho. Say or type' 'kill notice roman urdu'
 # Har PC action arm ho: press, type, keys, open, browse, scroll.
 Patch-Once $handsFile 'Guard(t.Window); if (!await Desk.Focus(t.Window, c)) return new(false, "I couldn''t bring that window to the front."); var short_ =' 'using var killArm = DostKill.Scope(); Guard(t.Window); if (!await Desk.Focus(t.Window, c)) return new(false, "I couldn''t bring that window to the front."); var short_ =' 'press kill arm'
 Patch-Once $handsFile 'if (Win.LastInput() != input) { pointer?.Clear(); return new(false, "You took over, so I stopped."); }' 'if (DostKill.TookOver() || Win.LastInput() != input) { pointer?.Clear(); return new(false, "You took over, so I stopped."); }' 'press takeover asal input'
@@ -1156,6 +1156,36 @@ $killPersonaNew = 'Kill switch: he can stop you instantly any time with Esc pres
 Patch-Once $assistantFile $killPersonaOld $killPersonaNew 'kill persona chat'
 Patch-Once $convFile $killPersonaOld $killPersonaNew 'kill persona voice'
 Write-Host 'kill switch bundle lag gaya'
+
+# --- Part 5 halka fix (0.9.33): emergency gehra nahi, resume asaan ---
+# User test mein emergency stop phans gaya, resume bolne par remix/muse
+# suna gaya. Ab Esc double aur takeover sirf kaam ke doran (DostKill
+# Busy check), rukna sirf maujooda kaam rokta hai SoftStop se, agent
+# band nahi hota, agla hukm aam tareeqay se chalta hai. Ctrl+Alt+End
+# asal emergency rehta hai lekin screen par Resume button aur Roman
+# Urdu alfaaz chalo/shuru karo se hat jata hai. Voice mein emergency
+# laga ho to remix/muse bhi resume samjha jata hai.
+Patch-Once $guardianFile 'public void Resume(Origin by)' 'public void SoftStop(string how) { var old = _stop; _stop = new(); _halted = false; old.Cancel(); Log(Ids.New("act"), "stopped", "emergency.stop", Origin.Owner, how, "Stop current work only", new { how }); DostTrace.Correction(db, clock.Now, "user ne maujooda kaam roka: " + how); events.Publish("guardian.softstopped", new { how }, Origin.Owner, "guardian"); } public void Resume(Origin by)' 'soft stop sirf maujooda kaam'
+Patch-Once $progFile5 'DostKill.Start(how => Emergency(how));' 'DostKill.Start(how => SoftEmergency(how));' 'esc takeover soft stop'
+Patch-Once $progFile5 'k.On("stop", _ => { Emergency("a command"); return Done; });' 'k.On("stop", _ => { SoftEmergency("Stop button"); return Done; });' 'stop button soft'
+Patch-Once $progFile5 'k.On("resume", _ => { k.Guardian.Resume(Origin.Owner); return Done; });' 'k.On("resume", _ => { ResumeNow(); return Done; });' 'resume notice ke saath'
+Patch-Once $progFile5 'k.On("approve", async a => Shown(await k.Assistant.Decide(a.Str("id")!, true)));' 'k.On("approve", async a => a.Str("id") == "resume" ? ResumeNow() : Shown(await k.Assistant.Decide(a.Str("id")!, true)));' 'resume button click'
+Patch-Once $progFile5 'k.On("decline", async a => Shown(await k.Assistant.Decide(a.Str("id")!, false)));' 'k.On("decline", async a => a.Str("id") == "resume" ? new Reply("Theek hai yaar, rukka rehne diya. Chalo kaho ya Resume button dabao to chal jayega.") : Shown(await k.Assistant.Decide(a.Str("id")!, false)));' 'resume decline click'
+Patch-Once $progFile5 'public void Emergency(string how) { k.Guardian.EmergencyStop(how);' 'public Reply ResumeNow() { k.Guardian.Resume(Origin.Owner); var r = new Reply("Chal gaya yaar, wapas kaam par hoon."); k.Show(new("notice", [new Notice(r.Text)], null, 8)); return r; } public void SoftEmergency(string how) { k.Guardian.SoftStop(how); k.Assistant.Interrupt(); k.Pipe.Broadcast("clear"); k.Pipe.Broadcast("pointer.clear", new { now = true }); k.Pipe.Broadcast("sound", new { name = "dismiss" }); k.Show(new("notice", [new Notice("Kaam ruk gaya yaar, agent band nahi hai. Agla hukm aam tareeqay se do. Resume button dabao ya chalo kaho to bhi chal jayega.", "warn"), new Ask("resume", "Resume karna hai?", "Resume button dabao, ya chalo / shuru karo kaho.")], null, 30)); } public void Emergency(string how) { k.Guardian.EmergencyStop(how);' 'soft emergency aur resume button'
+Patch-Once $progFile5 '], null, 12)); }' ', new Ask("resume", "Resume karna hai?", "Resume button dabao, ya chalo / shuru karo kaho.")], null, 60)); }' 'emergency notice resume card'
+$kindsFile33 = Join-Path $root 'src\Itachi.Spatial\Kinds.cs'
+Patch-Once $kindsFile33 'Head("Needs your approval");' 'Head(Key == "resume" ? "Ruk gaya hai" : "Needs your approval");' 'resume card heading'
+Patch-Once $kindsFile33 'Button("approve", "Approve",' 'Button("approve", Key == "resume" ? "Resume" : "Approve",' 'resume button label'
+Patch-Once $kindsFile33 'Button("decline", "Decline",' 'Button("decline", Key == "resume" ? "Rukna do" : "Decline",' 'resume decline label'
+Patch-Once $kindsFile33 'Text("or say yes or no",' 'Text(Key == "resume" ? "ya chalo kaho" : "or say yes or no",' 'resume card hint'
+Patch-Once $intentsFile '("resume", @"^(resume|you can continue|start working again|phir se shuru karo)[.!]*$"),' '("resume", @"^(resume|you can continue|start working again|phir se shuru karo|chalo|shuru karo|theek hai chal|theek hai chalo|rukna band karo|rukna khatam karo|wapas chalo|phir chalo|chal paro)[.!]*$"),' 'resume roman urdu alfaaz'
+Patch-Once $assistantFile 'if (i?.Name == "stop") { DostTrace.Correction(k.Db, k.Clock.Now, "user ne kaam roka: " + text); Interrupt();' 'if (k.Guardian.Halted && Regex.IsMatch(text.Trim(), @"^(resume|remix|muse|chalo|shuru karo|theek hai chal|rukna band karo)[.!]*$", RegexOptions.IgnoreCase)) { k.Guardian.Resume(Origin.Owner); r = new("Chal gaya yaar, wapas kaam par hoon.", null, lang, "resume", Ms: w.Elapsed.TotalMilliseconds); k.Mood("idle"); return r; } if (i?.Name == "stop") { DostTrace.Correction(k.Db, k.Clock.Now, "user ne kaam roka: " + text); Interrupt();' 'halted par remix muse resume'
+Patch-Once $convFile 'var i = Router.Read(heard.Trim()); if (i?.Name is "stop")' 'var i = Router.Read(heard.Trim()); if (k.Guardian.Halted && Regex.IsMatch(heard.Trim(), @"^(resume|remix|muse|chalo|shuru karo|theek hai chal|rukna band karo)[.!]*$", RegexOptions.IgnoreCase)) { _ = k.Assistant.Ask("resume", "voice", false); } else if (i?.Name is "stop")' 'voice halted remix muse resume'
+Patch-Once $assistantFile 'only his resume brings you back.' 'only his resume, chalo, shuru karo or theek hai chal brings you back; Esc twice and takeover only stop the current work while you are working, the agent stays on and his next order runs normally.' 'kill persona halka chat'
+Patch-Once $assistantFile '_run = CancellationTokenSource.CreateLinkedTokenSource(outer, k.Guardian.Stop);' 'DostKill.SetWorking(true); _run = CancellationTokenSource.CreateLinkedTokenSource(outer, k.Guardian.Stop);' 'turn working on'
+Patch-Once $assistantFile 'finally { _turn.Release(); }' 'finally { DostKill.SetWorking(false); _turn.Release(); }' 'turn working off'
+Patch-Once $convFile 'only his resume brings you back.' 'only his resume, chalo, shuru karo or theek hai chal brings you back; Esc twice and takeover only stop the current work while you are working, the agent stays on and his next order runs normally.' 'kill persona halka voice'
+Write-Host 'kill switch halka fix lag gaya'
 
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.

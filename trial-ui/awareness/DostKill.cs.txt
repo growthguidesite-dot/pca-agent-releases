@@ -1,5 +1,7 @@
-// Kill switch (Part 5, 0.9.32): Esc double-press, aur kaam ke doran
-// user ka asal mouse/keyboard takeover, dono foran emergency stop.
+// Kill switch (Part 5, 0.9.32; halka fix 0.9.33): Esc double-press
+// sirf kaam ke doran, aur kaam ke doran user ka asal mouse/keyboard
+// takeover, dono sirf maujooda kaam rokte hain, poora agent band
+// nahi karte. Kaam na chal raha ho to Esc se kuch nahi hota.
 // Low-level hooks injected flag dekhte hain: agent ka apna SendInput
 // injected hota hai, woh takeover nahi gina jata. Sirf asal haath ka
 // input gina jata hai. Esc bhi injected ho to nahi gina jata, is liye
@@ -12,6 +14,7 @@ public static class DostKill
 {
     static Action<string>? _onKill;
     static int _busy;
+    static int _working;
     static int _fired;
     static int _started;
     static long _seq;
@@ -23,6 +26,11 @@ public static class DostKill
     static long _lastFire;
 
     public static bool Busy => Volatile.Read(ref _busy) > 0;
+
+    /// <summary>Assistant ka turn chal raha hai (sochna/bolna bhi).
+    /// Esc sirf tab kaam kare jab asal mein kaam chal raha ho.</summary>
+    public static void SetWorking(bool on) => Volatile.Write(ref _working, on ? 1 : 0);
+    static bool Working => Volatile.Read(ref _working) > 0;
 
     /// <summary>Service yahan Emergency jodta hai. Hook thread alag hai,
     /// is liye stop tab bhi jawab deta hai jab baqi sab atka ho.</summary>
@@ -136,7 +144,7 @@ public static class DostKill
                             {
                                 _escDown = true;
                                 var now = Environment.TickCount64;
-                                if (now - _escAt <= 700) { _escAt = 0; Fire("Esc double-press"); }
+                                if (now - _escAt <= 700) { _escAt = 0; if (Busy || Working) Fire("Esc double-press"); }
                                 else _escAt = now;
                             }
                         }
