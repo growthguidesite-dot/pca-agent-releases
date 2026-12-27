@@ -1077,6 +1077,54 @@ Patch-Once $assistantFile $donePersonaOld $donePersonaNew 'done-check persona ch
 Patch-Once $convFile $donePersonaOld $donePersonaNew 'done-check persona voice'
 Write-Host 'done-condition verifier bundle lag gaya'
 
+# --- Part 4 File tools + file watcher (0.9.31) ---
+# Folder banana, file copy size verify, rename purana naam gayab
+# verify, text search line number, Downloads sab se nayi file.
+# Likhna sirf Downloads/Documents/Desktop mein. Aam create/copy/
+# rename bina approval (Reversible), overwrite har dafa approval
+# (files.overwrite Irreversible), delete tool hai hi nahi aur
+# folder overwrite bhi mana hai. Watcher sirf Downloads/Documents,
+# event-driven: nayi file par trace record aur screen notice.
+Copy-Item (Join-Path $here 'awareness\DostFiles.cs.txt') (Join-Path $root 'src\Itachi.Service\DostFiles.cs') -Force
+Patch-Once $guardianFile 'new("files.delete", Risk.Irreversible, "delete files")' 'new("files.create", Risk.Reversible, "create a folder or copy a file without overwriting"), new("files.rename", Risk.Reversible, "rename a file or folder without overwriting"), new("files.overwrite", Risk.Irreversible, "overwrite an existing file"), new("files.delete", Risk.Irreversible, "delete files")' 'file capabilities'
+$kernelFile4 = Join-Path $root 'src\Itachi.Service\Kernel.cs'
+Patch-Once $kernelFile4 'MoreTools.AddRange(Chats.Tools());' 'MoreTools.AddRange(Chats.Tools()); DostFiles.StartWatch(this);' 'file watcher start'
+$fileTools = @'
+new("file_folder_create", "Create a folder inside Downloads, Documents or Desktop, for example Downloads/mera folder. Verified afterwards: the folder must exist. Ordinary work, no approval needed.", Obj(new { path = S("folder path, e.g. Downloads/test folder or Documents/notes") }, "path"), (e, c) =>
+{
+    var p = Need(e, "path");
+    return Act(run.Tainted ? "files.write" : "files.create", new { path = p, expect = "folder maujood" }, "Create folder " + p, _ => Task.FromResult(DostFiles.CreateFolder(p)), c);
+}),
+new("file_copy", "Copy a file into Downloads, Documents or Desktop. Verified by size: source and copy bytes must match. If the destination already exists that is an overwrite and always needs the owner approval card first.", Obj(new { from = S("source file path"), to = S("destination file or folder path") }, "from", "to"), (e, c) =>
+{
+    var from = Need(e, "from"); var to = Need(e, "to"); var over = DostFiles.CopyOverwrites(from, to);
+    return Act(over ? "files.overwrite" : run.Tainted ? "files.write" : "files.create", new { from, to, expect = "copy size match" }, (over ? "Overwrite copy " : "Copy ") + System.IO.Path.GetFileName(from) + " to " + to, _ => Task.FromResult(DostFiles.Copy(from, to, over)), c);
+}),
+new("file_rename", "Rename or move a file or folder inside Downloads, Documents or Desktop. Verified both ways: the new name must exist and the old name must be gone. If the new name already exists that is an overwrite and always needs the owner approval card first; a folder is never overwritten. There is no delete tool.", Obj(new { from = S("current path"), to = S("new path") }, "from", "to"), (e, c) =>
+{
+    var from = Need(e, "from"); var to = Need(e, "to"); var over = DostFiles.RenameOverwrites(to);
+    return Act(over ? "files.overwrite" : run.Tainted ? "files.write" : "files.rename", new { from, to, expect = "naya hai purana gayab" }, (over ? "Overwrite rename " : "Rename ") + System.IO.Path.GetFileName(from) + " to " + System.IO.Path.GetFileName(to), _ => Task.FromResult(DostFiles.Rename(from, to, over)), c);
+}),
+new("file_text_search", "Search inside a text file for a word and report the line numbers where it appears. Reading only, changes nothing.", Obj(new { path = S("text file path"), word = S("word to find") }, "path", "word"), (e, _) =>
+{
+    run.Private = true;
+    return Task.FromResult(DostFiles.TextSearch(Need(e, "path"), Need(e, "word")));
+}),
+new("file_newest", "List the newest files in Downloads (or Documents or Desktop), newest first, with size and time. Use when he asks Downloads mein sab se nayi file kaunsi hai. A file watcher also notices new files in Downloads and Documents by itself and shows a notice.", Obj(new { folder = new { type = "string", @enum = new[] { "downloads", "documents", "desktop" } } }), (e, _) =>
+{
+    run.Private = true;
+    return Task.FromResult(DostFiles.Newest(e.Str("folder")));
+}),
+'@
+Patch-Once $toolsFile 'new("file_open",' ($fileTools.TrimEnd() + "`n            new(`"file_open`",") 'file tools'
+Patch-Once $toolsFile '"file_find" => "Looking for the file"' '"file_find" => "Looking for the file", "file_folder_create" => "Making the folder", "file_copy" => "Copying the file", "file_rename" => "Renaming it", "file_text_search" => "Searching inside the file", "file_newest" => "Checking newest files"' 'file doing labels'
+# Persona: file kaam in tools se, overwrite approval, delete band.
+$filePersonaOld = 'Done-check: every press must carry expect'
+$filePersonaNew = 'Files: create folders, copy and rename only with file_folder_create, file_copy and file_rename inside Downloads, Documents or Desktop; each is verified (folder exists, copy size matches, new name exists and old name is gone) and a done-check FAIL means never say ho gaya. Overwriting an existing file always waits for his approval card. There is no delete tool and you must never delete anything. Search inside a text file with file_text_search and give line numbers; newest Downloads file with file_newest. A watcher notices new files in Downloads and Documents by itself. Done-check: every press must carry expect'
+Patch-Once $assistantFile $filePersonaOld $filePersonaNew 'file persona chat'
+Patch-Once $convFile $filePersonaOld $filePersonaNew 'file persona voice'
+Write-Host 'file tools watcher bundle lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

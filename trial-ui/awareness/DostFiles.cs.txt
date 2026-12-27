@@ -1,0 +1,277 @@
+// Part 4 File tools + file watcher (0.9.31).
+// Folder banana, file copy (size verify), rename (purana naam gayab
+// verify), text file mein lafz line number ke saath, Downloads ki
+// sab se nayi file. Har likhne wala kaam Guardian se guzarta hai:
+// aam create/copy/rename bina approval, overwrite par har dafa
+// approval (files.overwrite Irreversible), delete tool hai hi nahi.
+// Likhna sirf owner ke apnay folders mein: Downloads, Documents,
+// Desktop. System folder ya bahir ka rasta mana hai.
+// Watcher sirf Downloads aur Documents par hai, event-driven
+// (FileSystemWatcher, poll nahi): nayi file aaye to trace mein
+// record aur screen par notice, tabdeeli trace mein throttled.
+using Itachi.Core;
+using Itachi.Core.Guardian;
+using Itachi.Core.Mind;
+
+namespace Itachi.Service;
+
+public static class DostFiles
+{
+    static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    public static string Downloads => Path.Combine(Home, "Downloads");
+    public static string Documents => Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+    public static string Desktop => Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+
+    static string[] WriteRoots => [Downloads, Documents, Desktop];
+
+    /// <summary>Rasta saaf karo: "Downloads/mera folder", "~/Documents/x",
+    /// poora rasta, ya sirf naam (Documents ke andar). Likhne ke liye
+    /// sirf Downloads/Documents/Desktop ke andar ijazat hai.</summary>
+    public static string Resolve(string input, bool forWrite)
+    {
+        var s = (input ?? "").Trim().Trim('"');
+        if (s.Length == 0) throw new ArgumentException("File ya folder ka naam chahiye.");
+        s = Environment.ExpandEnvironmentVariables(s.Replace('/', Path.DirectorySeparatorChar));
+        if (s.StartsWith("~" + Path.DirectorySeparatorChar) || s == "~")
+            s = Path.Combine(Home, s.Length > 1 ? s[2..] : "");
+        foreach (var (name, root) in new[] { ("downloads", Downloads), ("documents", Documents), ("desktop", Desktop) })
+        {
+            if (s.Equals(name, StringComparison.OrdinalIgnoreCase)) { s = root; break; }
+            if (s.StartsWith(name + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            { s = Path.Combine(root, s[(name.Length + 1)..]); break; }
+        }
+        if (!Path.IsPathRooted(s)) s = Path.Combine(Documents, s);
+        var full = Path.GetFullPath(s);
+        if (forWrite && !WriteRoots.Any(r => IsUnder(full, r)))
+            throw new ArgumentException("Main sirf Downloads, Documents ya Desktop ke andar likhta hoon. Ye rasta un se bahir hai: " + full);
+        return full;
+    }
+
+    static bool IsUnder(string path, string root)
+    {
+        var r = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        return path.Equals(r, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string Size(long n) => n < 1024 ? n + " bytes" : n < 1024 * 1024 ? Math.Round(n / 1024.0, 1) + " KB" : Math.Round(n / 1048576.0, 2) + " MB";
+
+    /// <summary>Folder banao aur wapas dekh kar verify karo ke hai.</summary>
+    public static Outcome CreateFolder(string input)
+    {
+        var p = Resolve(input, true);
+        if (File.Exists(p)) return new(false, "Wahan pehle se ek file hai is naam ki, folder nahi ban sakta: " + p);
+        var existed = Directory.Exists(p);
+        if (!existed) Directory.CreateDirectory(p);
+        var ok = Directory.Exists(p);
+        return new(ok, ok
+            ? (existed ? "Folder pehle se tha: " : "Folder ban gaya: ") + p + ". Done-check pass: folder maujood hai."
+            : "Folder banaya lekin done-check FAIL: wapas nahi mila. Do NOT say ho gaya.",
+            ok, new { path = p, done_check = "folder maujood", verifier = ok ? "pass" : "fail", why = ok ? "Directory.Exists sach hai" : "folder nahi mila", method = "api" });
+    }
+
+    /// <summary>File copy karo, phir size mila kar verify. Destination
+    /// pehle se ho to ye overwrite hai: caller Guardian se approval
+    /// le kar hi yahan aata hai (files.overwrite), warna nahi.</summary>
+    public static Outcome Copy(string fromInput, string toInput, bool overwriteApproved)
+    {
+        var from = Resolve(fromInput, false);
+        var to = Resolve(toInput, true);
+        if (!File.Exists(from)) return new(false, "Copy karne wali file nahi mili: " + from);
+        if (Directory.Exists(to)) to = Path.Combine(to, Path.GetFileName(from));
+        if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
+            return new(false, "Source aur destination ek hi file hai, copy ka matlab nahi.");
+        var exists = File.Exists(to);
+        if (exists && !overwriteApproved)
+            return new(false, "Destination par pehle se file hai, bina approval overwrite nahi karunga: " + to);
+        var parent = Path.GetDirectoryName(to);
+        if (parent is { Length: > 0 }) Directory.CreateDirectory(parent);
+        File.Copy(from, to, exists);
+        var a = new FileInfo(from).Length; var b = File.Exists(to) ? new FileInfo(to).Length : -1;
+        var ok = a == b;
+        return new(ok, ok
+            ? $"Copy ho gayi: {Path.GetFileName(from)} -> {to} ({Size(b)}). Done-check pass: size match hai ({a} bytes dono)."
+            : $"Copy ki lekin done-check FAIL: source {a} bytes, destination {b} bytes. Do NOT say ho gaya.",
+            ok, new { from, to, bytes = b, done_check = "copy size match", verifier = ok ? "pass" : "fail", why = ok ? "size barabar hai" : "size barabar nahi", method = "api" });
+    }
+
+    /// <summary>Rename/move: naya naam maujood aur purana naam gayab,
+    /// dono verify. Destination pehle se ho to overwrite approval
+    /// ke baghair nahi, aur folder overwrite kabhi nahi.</summary>
+    public static Outcome Rename(string fromInput, string toInput, bool overwriteApproved)
+    {
+        var from = Resolve(fromInput, true);
+        var to = Resolve(toInput, true);
+        var isDir = Directory.Exists(from);
+        if (!isDir && !File.Exists(from)) return new(false, "Rename karne wali cheez nahi mili: " + from);
+        if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
+            return new(false, "Purana aur naya naam ek hi hai.");
+        var destExists = File.Exists(to) || Directory.Exists(to);
+        if (destExists && !overwriteApproved)
+            return new(false, "Naye naam par pehle se kuch hai, bina approval overwrite nahi karunga: " + to);
+        if (destExists && (isDir || Directory.Exists(to)))
+            return new(false, "Folder ko overwrite nahi karta, ye delete jaisa kaam hai aur delete band hai. Naya naam chuno.");
+        var parent = Path.GetDirectoryName(to);
+        if (parent is { Length: > 0 }) Directory.CreateDirectory(parent);
+        if (isDir) Directory.Move(from, to); else File.Move(from, to, destExists);
+        var gone = !File.Exists(from) && !Directory.Exists(from);
+        var there = File.Exists(to) || Directory.Exists(to);
+        var ok = gone && there;
+        return new(ok, ok
+            ? $"Rename ho gaya: {Path.GetFileName(from)} -> {Path.GetFileName(to)}. Done-check pass: naya naam maujood hai, purana naam gayab hai."
+            : $"Rename kiya lekin done-check FAIL: naya {(there ? "hai" : "nahi")}, purana {(gone ? "gayab" : "abhi bhi hai")}. Do NOT say ho gaya.",
+            ok, new { from, to, done_check = "naya hai purana gayab", verifier = ok ? "pass" : "fail", why = ok ? "dono check pass" : "ek check fail", method = "api" });
+    }
+
+    public static bool CopyOverwrites(string fromInput, string toInput)
+    {
+        var to = Resolve(toInput, true);
+        if (Directory.Exists(to)) to = Path.Combine(to, Path.GetFileName(Resolve(fromInput, false)));
+        return File.Exists(to);
+    }
+
+    public static bool RenameOverwrites(string toInput)
+    {
+        var to = Resolve(toInput, true);
+        return File.Exists(to) || Directory.Exists(to);
+    }
+
+    /// <summary>Text file mein lafz dhoondo, line number ke saath.
+    /// Sirf parhna hai, kuch badalta nahi. Badi file par hadd hai.</summary>
+    public static string TextSearch(string pathInput, string word)
+    {
+        var p = Resolve(pathInput, false);
+        if (!File.Exists(p)) return "File nahi mili: " + p;
+        var info = new FileInfo(p);
+        if (info.Length > 20_000_000) return "File bohat badi hai (" + Size(info.Length) + "), text search 20 MB tak hai.";
+        var hits = new List<string>(); var line = 0;
+        foreach (var text in File.ReadLines(p))
+        {
+            line++;
+            if (text.Contains(word, StringComparison.OrdinalIgnoreCase))
+            {
+                var shown = text.Trim(); if (shown.Length > 160) shown = shown[..160] + "...";
+                hits.Add($"line {line}: {shown}");
+                if (hits.Count >= 20) break;
+            }
+        }
+        return hits.Count == 0
+            ? $"'{word}' {Path.GetFileName(p)} mein nahi mila ({line} lines parhi)."
+            : $"'{word}' {Path.GetFileName(p)} mein {hits.Count} jagah mila:\n" + string.Join("\n", hits);
+    }
+
+    /// <summary>Downloads (ya Documents) ki sab se nayi files.</summary>
+    public static string Newest(string? folder, int take = 5)
+    {
+        var root = (folder ?? "downloads").Trim().ToLowerInvariant() switch
+        {
+            "documents" or "document" => Documents,
+            "desktop" => Desktop,
+            _ => Downloads,
+        };
+        if (!Directory.Exists(root)) return "Folder nahi mila: " + root;
+        var files = new DirectoryInfo(root).EnumerateFiles("*", new EnumerationOptions { IgnoreInaccessible = true })
+            .Where(f => !Temp(f.Name)).OrderByDescending(f => f.LastWriteTime).Take(Math.Clamp(take, 1, 10)).ToList();
+        if (files.Count == 0) return Path.GetFileName(root) + " khaali hai.";
+        return Path.GetFileName(root) + " ki sab se nayi files (nayi pehle):\n" + string.Join("\n",
+            files.Select(f => $"{f.Name} | {Size(f.Length)} | {f.LastWriteTime:d MMM h:mm tt} | {f.FullName}"));
+    }
+
+    static bool Temp(string name) =>
+        name.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("~$", StringComparison.Ordinal);
+
+    // ---- File watcher: sirf Downloads + Documents, event-driven ----
+    static readonly object Gate = new();
+    static readonly List<FileSystemWatcher> Watchers = [];
+    static readonly Dictionary<string, DateTime> Seen = new(StringComparer.OrdinalIgnoreCase);
+    static bool _started;
+
+    /// <summary>App khulte hi ek dafa. Nayi file aaye to trace record
+    /// aur screen notice; tabdeeli sirf trace mein, 30 second throttle
+    /// taake download ke har chunk par spam na ho. Emergency stop par
+    /// khamosh. Delete sirf record hota hai, delete karna band hai.</summary>
+    public static void StartWatch(Kernel k)
+    {
+        lock (Gate)
+        {
+            if (_started) return; _started = true;
+        }
+        foreach (var root in new[] { Downloads, Documents })
+        {
+            try
+            {
+                if (!Directory.Exists(root)) continue;
+                var w = new FileSystemWatcher(root)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName
+                        | NotifyFilters.LastWrite | NotifyFilters.Size,
+                    InternalBufferSize = 65536,
+                };
+                w.Created += (_, e) => OnEvent(k, root, e.FullPath, "nayi");
+                w.Renamed += (_, e) => OnEvent(k, root, e.FullPath, "rename hokar aayi");
+                w.Changed += (_, e) => OnEvent(k, root, e.FullPath, "badli");
+                w.Deleted += (_, e) => OnEvent(k, root, e.FullPath, "gayab");
+                w.Error += (_, _) => { };
+                w.EnableRaisingEvents = true;
+                lock (Gate) Watchers.Add(w);
+            }
+            catch (Exception) { /* watcher fail ho to app na rukay */ }
+        }
+    }
+
+    static void OnEvent(Kernel k, string root, string path, string what)
+    {
+        try
+        {
+            if (k.Guardian.Halted) return;
+            var name = Path.GetFileName(path);
+            if (name.Length == 0 || Temp(name)) return;
+            if (path.Contains(@"\node_modules\") || path.Contains(@"\.git\")) return;
+            var key = what + "|" + path;
+            lock (Gate)
+            {
+                var now = DateTime.UtcNow;
+                if (Seen.TryGetValue(key, out var last) && (now - last).TotalSeconds < 30) return;
+                Seen[key] = now;
+                if (Seen.Count > 500) Seen.Clear();
+            }
+            if (what is "nayi" or "rename hokar aayi")
+            {
+                // Download poora honay do: size ruk jaye tab batao.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        long size = -1;
+                        for (int i = 0; i < 10; i++)
+                        {
+                            await Task.Delay(1500);
+                            if (k.Guardian.Halted) return;
+                            var now = File.Exists(path) ? new FileInfo(path).Length : -1;
+                            if (now >= 0 && now == size) break;
+                            size = now;
+                        }
+                        if (!File.Exists(path) && !Directory.Exists(path)) return;
+                        var shown = File.Exists(path) ? Size(new FileInfo(path).Length) : "folder";
+                        DostTrace.Record(k.Db, k.Clock.Now, Ids.New("act"), "file watcher",
+                            $"file_watcher {what} [{Path.GetFileName(root)}]", "api", name, "allow", false,
+                            $"verified: {what} file {name} ({shown}) {root} mein", true, 0);
+                        k.Show(new Scene("notice", [new Notice($"Nayi file aayi hai: {name} ({shown}) {Path.GetFileName(root)} mein.")], null, 12));
+                    }
+                    catch (Exception) { }
+                });
+            }
+            else
+            {
+                DostTrace.Record(k.Db, k.Clock.Now, Ids.New("act"), "file watcher",
+                    $"file_watcher {what} [{Path.GetFileName(root)}]", "api", name, "allow", false,
+                    $"{what}: {name}", null, 0);
+            }
+        }
+        catch (Exception) { }
+    }
+}
