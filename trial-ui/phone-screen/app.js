@@ -44,6 +44,8 @@ function draw() {
     top.append(title, el("span", actElapsed(a), "act-time"));
     const step = (a.stepNo > 0 ? "Qadam " + a.stepNo + (a.stepTotal > 0 ? " of " + a.stepTotal : "") + " - " : "") + actState(a) + " - " + a.step;
     card.append(top, el("div", step, "act-step"));
+    if (a.goal) card.append(el("div", "Goal: " + a.goal, "act-step"));
+    if (a.remaining && (a.state === "thinking" || a.state === "working" || a.state === "waiting")) card.append(el("div", "Baqi: " + a.remaining, "act-step"));
     return card;
   })] : []));
   const hero = $("hero"); if (hero) hero.hidden = (s?.chat?.length || 0) > 0;

@@ -1589,6 +1589,25 @@ Patch-Once $swFile 'const V = "itachi-6"' 'const V = "dost-0940"' 'mobile cache 
 Write-Host 'background activity dikhai lag gayi'
 
 
+
+# --- Goal trigger, kaam bhoolna band (0.9.41) ---
+# Har hukm par goal aur steps Activity mein bante hain. Deep path
+# mein pehla action ho jaye aur check step na ho to trigger khud
+# 4-5 second timer ke baad goal dobara parh kar check step chalata
+# hai. Voice tool result mein bhi goal trigger reminder jata hai.
+$assistantFile41 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$convFile41 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+Patch-Once $assistantFile41 'var d = Tools.Doing(n); k.Activity.StepCurrent(d, did.Count + 1);' 'var d = Tools.Doing(n); k.Activity.ToolRan(n); k.Activity.StepCurrent(d, did.Count + 1);' 'goal tool qadam ginna'
+Patch-Once $assistantFile41 'var thought = await Think();' 'var thought = await Think(); for (var trig = 0; trig < 2 && ask == null && k.Activity.NeedsTrigger(); trig++) { k.Activity.TriggerFired(); await Task.Delay(4500, c); talk.Add(("assistant", thought.Text)); talk.Add(("user", "[Goal trigger, not from the owner] Goal abhi adhoora hai: " + text + " . Pehla step karke mat ruko. Ab state_look ya screen_look se check karo kya nazar aa raha hai, 4-5 second wala dobara check timer ho chuka hai, phir asal natija batao. Agar rukawat hai to baqi step aur wajah saaf batao, ho gaya jhoot mat kaho.")); thought = await Think(); }' 'goal trigger agla step'
+Patch-Once $convFile41 'k.Activity.StepCurrent(Tools.Doing(n)); try { using var lt' 'k.Activity.ToolRan(n); k.Activity.StepCurrent(Tools.Doing(n)); try { using var lt' 'voice goal tool ginna'
+Patch-Once $convFile41 'return await t.Run(a, lt.Token).WaitAsync(TimeSpan.FromSeconds(limit + 5), c);' 'var res41 = await t.Run(a, lt.Token).WaitAsync(TimeSpan.FromSeconds(limit + 5), c); return k.Activity.NeedsTrigger() ? res41 + "\n[Goal trigger] Goal adhoora hai: pehla step karke mat ruko, ab state_look ya screen_look se check karke asal natija batao, rukawat ho to baqi step aur wajah saaf batao." : res41;' 'voice goal trigger reminder'
+$goalPersonaOld = 'Trace: when he asks trace dikhao'
+$goalPersonaNew = 'Goal trigger: every order has a goal and steps; after each step re-read the goal and trigger the next step yourself, check again after 4-5 seconds, and never stop after the first step like opening Settings and forgetting to look and report. If truly blocked, say which step is done, which step remains and why, never say ho gaya for a half task. Trace: when he asks trace dikhao'
+Patch-Once $assistantFile41 $goalPersonaOld $goalPersonaNew 'goal persona chat'
+Patch-Once $convFile41 $goalPersonaOld $goalPersonaNew 'goal persona voice'
+Patch-Once $swFile 'const V = "dost-0940"' 'const V = "dost-0941"' 'mobile cache taza goal'
+Write-Host 'goal trigger lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

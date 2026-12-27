@@ -13,9 +13,11 @@ public sealed class DostActivity(Kernel k)
 {
     sealed class Item
     {
-        public string Id = "", Title = "", State = "thinking", Step = "Soch raha hoon", Why = "", Via = "";
+        public string Id = "", Title = "", Goal = "", State = "thinking", Step = "Soch raha hoon", Why = "", Via = "";
         public long Started, Ended;
-        public int StepNo, StepTotal;
+        public int StepNo, StepTotal, DoneSteps;
+        public string[] Steps = [];
+        public bool NeedsCheck, ActionRan, CheckAfter, Triggered;
     }
 
     readonly object _gate = new();
@@ -32,19 +34,84 @@ public sealed class DostActivity(Kernel k)
     static bool Active(Item i) => i.State is "thinking" or "working" or "waiting";
     long Now() => k.Clock.Now.ToUnixTimeMilliseconds();
 
+    static string[] PlanSteps(string goal, out bool needsCheck)
+    {
+        var g = goal.ToLowerInvariant();
+        var act = System.Text.RegularExpressions.Regex.IsMatch(g, "khol|open|search|chalao|click|type|likho|bhejo|settings|youtube|whatsapp|chrome|file|folder|copy|rename|excel|word|tab|scroll|band karo|play|lagao");
+        var check = System.Text.RegularExpressions.Regex.IsMatch(g, "dekho|dekh|check|batao|bata|kya hai|kya kya|parho|parh|screen|nazar");
+        needsCheck = act && check;
+        return act
+            ? ["Hukm ka pehla qadam", "Screen/state check", "4-5 second baad dobara verify", "Natija batao"]
+            : ["Sochna", "Jawab batao"];
+    }
+
+    void TraceGoal(Item i, string planned, string result)
+    {
+        try { DostTrace.Record(k.Db, k.Clock.Now, "goal_trigger", i.Goal, planned, "trigger", i.Step, "allow", false, result, null, 0); } catch (Exception) { }
+    }
+
     public string Begin(string title, string via)
     {
         Item item;
         lock (_gate)
         {
-            item = new Item { Id = "act" + (++_seq), Title = Clean(title, 90), Via = Clean(via, 20), Started = Now() };
-            if (item.Title.Length == 0) item.Title = "Kaam";
+            foreach (var old in _items.Where(Active))
+            {
+                old.State = "stopped"; old.Ended = Now();
+                old.Why = "Naya hukm aya, purana goal saaf badal gaya";
+                old.Step = old.Why;
+            }
+            var steps = PlanSteps(title ?? "", out var needs);
+            item = new Item { Id = "act" + (++_seq), Title = Clean(title, 90), Goal = Clean(title, 160), Via = Clean(via, 20), Started = Now(), Steps = steps, StepTotal = steps.Length, StepNo = 1, NeedsCheck = needs };
+            if (item.Title.Length == 0) { item.Title = "Kaam"; item.Goal = "Kaam"; }
             _items.Insert(0, item);
             if (_items.Count > 12) _items.RemoveRange(12, _items.Count - 12);
         }
+        TraceGoal(item, "goal_steps: " + string.Join(" > ", item.Steps), "goal bana, baqi steps trigger par chalenge");
         Push();
         return item.Id;
     }
+
+    public void ToolRan(string name)
+    {
+        var item = Find(null); if (item == null) return;
+        lock (_gate)
+        {
+            if (!Active(item)) return;
+            var n = (name ?? "").ToLowerInvariant();
+            if (n.Contains("look") || n.Contains("vision") || n.Contains("read") || n.Contains("tabs"))
+            {
+                if (item.ActionRan) item.CheckAfter = true;
+                item.DoneSteps = Math.Max(item.DoneSteps, 2);
+            }
+            else if (n.Length > 0 && n is not "memory_search" and not "history_search" and not "trace_look")
+            {
+                item.ActionRan = true; item.CheckAfter = false;
+                item.DoneSteps = Math.Max(item.DoneSteps, 1);
+            }
+            item.StepNo = Math.Min(item.Steps.Length, item.DoneSteps + 1);
+        }
+        Push();
+    }
+
+    public bool NeedsTrigger()
+    {
+        lock (_gate)
+        {
+            var i = _items.FirstOrDefault(Active);
+            return i != null && i.NeedsCheck && i.ActionRan && !i.CheckAfter && i.State != "waiting";
+        }
+    }
+
+    public void TriggerFired()
+    {
+        var item = Find(null); if (item == null) return;
+        lock (_gate) { item.Triggered = true; item.Step = "Trigger: goal dobara check kar raha hoon"; item.StepNo = 3; }
+        TraceGoal(item, "trigger: step khatam, agla check step khud chalaya, 4-5 second timer", "goal adhoora tha, check step trigger hua");
+        Push();
+    }
+
+    string Remaining(Item i) => i.DoneSteps >= i.Steps.Length ? "" : string.Join(" > ", i.Steps.Skip(Math.Min(i.DoneSteps, i.Steps.Length)));
 
     Item? Find(string? id)
     {
@@ -58,8 +125,8 @@ public sealed class DostActivity(Kernel k)
         {
             if (!Active(item)) return;
             item.State = "working"; item.Step = Clean(step, 90);
-            if (stepNo > 0) item.StepNo = stepNo;
-            if (stepTotal > 0) item.StepTotal = stepTotal;
+            if (item.Steps.Length > 0) { item.StepTotal = item.Steps.Length; item.StepNo = Math.Min(item.Steps.Length, Math.Max(1, item.DoneSteps + 1)); }
+            else { if (stepNo > 0) item.StepNo = stepNo; if (stepTotal > 0) item.StepTotal = stepTotal; }
         }
         Push();
     }
@@ -82,6 +149,12 @@ public sealed class DostActivity(Kernel k)
         {
             if (!Active(item) && state != "waiting") return;
             item.State = state is "done" or "failed" or "stopped" or "waiting" ? state : "done";
+            if (item.State == "done" && item.NeedsCheck && item.ActionRan && !item.CheckAfter)
+            {
+                item.State = "failed";
+                why = "Adhoora ruka: pehla qadam hua, baqi step screen/state check aur natija batao reh gaya. Ho gaya nahi hai.";
+            }
+            if (item.State == "done") item.DoneSteps = item.Steps.Length;
             item.Why = Clean(why, 200);
             item.Step = item.State switch
             {
@@ -92,6 +165,7 @@ public sealed class DostActivity(Kernel k)
             };
             if (item.State != "waiting") item.Ended = Now();
         }
+        TraceGoal(item, "goal_finish: " + item.State, item.Why.Length > 0 ? item.Why : item.Step);
         Push();
     }
 
@@ -105,7 +179,7 @@ public sealed class DostActivity(Kernel k)
 
     object Row(Item i, long now) => new
     {
-        id = i.Id, title = i.Title, state = i.State, step = i.Step, why = i.Why, via = i.Via,
+        id = i.Id, title = i.Title, goal = i.Goal, steps = i.Steps, remaining = Remaining(i), doneSteps = i.DoneSteps, state = i.State, step = i.Step, why = i.Why, via = i.Via,
         started = i.Started, ended = i.Ended, elapsed = Elapsed(i, now),
         stepNo = i.StepNo, stepTotal = i.StepTotal, active = Active(i),
     };
@@ -126,7 +200,7 @@ public sealed class DostActivity(Kernel k)
             return [.. _items.Take(5).Select(i => new AgendaItem(
                 (i.State switch { "done" => "[tick] ", "failed" => "[x] ", "waiting" => "[?] ", "stopped" => "[stop] ", _ => "[...] " }) + i.Title,
                 Elapsed(i, now),
-                (i.StepNo > 0 ? "Qadam " + i.StepNo + (i.StepTotal > 0 ? " of " + i.StepTotal : "") + " - " : "") + i.Step + (i.Via.Length > 0 ? " (" + i.Via + ")" : ""),
+                "Goal: " + i.Goal + " | " + (i.StepNo > 0 ? "Qadam " + i.StepNo + (i.StepTotal > 0 ? " of " + i.StepTotal : "") + " - " : "") + i.Step + (Remaining(i).Length > 0 && Active(i) ? " | Baqi: " + Remaining(i) : "") + (i.Via.Length > 0 ? " (" + i.Via + ")" : ""),
                 i.State switch { "done" => "good", "failed" or "waiting" => "warn", _ => "normal" }))];
         }
     }
@@ -143,6 +217,8 @@ public sealed class DostActivity(Kernel k)
             {
                 state = cur?.State ?? "idle",
                 title = cur?.Title ?? "",
+                goal = cur?.Goal ?? "",
+                remaining = cur == null ? "" : Remaining(cur),
                 step = cur?.Step ?? "Koi kaam nahi chal raha",
                 why = cur?.Why ?? "",
                 elapsed = cur == null ? "" : Elapsed(cur, now),
