@@ -1379,6 +1379,65 @@ Patch-Once $toolsFile '(e, c) => { var u = Need(e, "url"); return Act(run.MayVis
 Write-Host 'mic + chhoti approval fix lag gaya'
 
 
+
+# --- Vision crop (Part 6, 0.9.37) ---
+# Audit gap: DostVision Ocr.Save se poori main screen Gemini ko
+# bhejta tha. Ab sirf active (working) window ka crop jata hai,
+# 1600px se bara downscale, 900px se chhota window 2x tak zoom
+# taake chhota icon/target parha ja sakay. Tasveer memory mein
+# banti hai, file save nahi hoti, aur sirf tab jati hai jab
+# vision tool chale. Screen par crop ka notice aur size nazar
+# aata hai, trace mein method vision ke saath crop size record
+# hota hai. Fail ho to null, dost saaf kahay image check nahi
+# ho saki, guess nahi. Mic/approval/local fix barkarar hain.
+$eyesFile37 = Join-Path $root 'src\Itachi.Hands\Eyes.cs'
+$cropMethod = @'
+    public sealed record Crop(byte[] Png, int W, int H, int OrigW, int OrigH, bool Zoom);
+    /// <summary>Only the active window as a picture, in memory, never saved.
+    /// Large windows are downscaled to 1600px, small ones zoomed up to 2x
+    /// so a small icon or target stays readable. Null when it cannot be taken.</summary>
+    public static async Task<Crop?> WindowCrop(nint window)
+    {
+        if (window == 0 || Win.IsIconic(window) || !Win.GetWindowRect(window, out var b)) return null;
+        int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+        int left = Math.Max(b.Left, vx), top = Math.Max(b.Top, vy), right = Math.Min(b.Right, vx + vw), bottom = Math.Min(b.Bottom, vy + vh);
+        int w = right - left, h = bottom - top; if (w < 8 || h < 8) return null;
+        var px = left == b.Left && top == b.Top && w == b.W && h == b.H ? Own(window, w, h) : null;
+        px ??= Grab(left, top, w, h);
+        double scale = w > 1600 || h > 1600 ? Math.Min(1600.0 / w, 1600.0 / h) : w < 900 ? Math.Min(2.0, 1600.0 / w) : 1.0;
+        if (h * scale > 1600) scale = 1600.0 / h;
+        int tw = Math.Max(8, (int)Math.Round(w * scale)), th = Math.Max(8, (int)Math.Round(h * scale));
+        using var bmp = SoftwareBitmap.CreateCopyFromBuffer(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(px), BitmapPixelFormat.Bgra8, w, h, BitmapAlphaMode.Ignore);
+        using var ms = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+        var e = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, ms);
+        e.SetSoftwareBitmap(bmp);
+        if (tw != w || th != h) { e.BitmapTransform.ScaledWidth = (uint)tw; e.BitmapTransform.ScaledHeight = (uint)th; e.BitmapTransform.InterpolationMode = BitmapInterpolationMode.Linear; }
+        await e.FlushAsync();
+        var size = (uint)ms.Size; if (size <= 1000 || size > 8_000_000) return null;
+        var reader = new Windows.Storage.Streams.DataReader(ms.GetInputStreamAt(0));
+        await reader.LoadAsync(size); var png = new byte[size]; reader.ReadBytes(png);
+        return new Crop(png, tw, th, w, h, scale > 1.01);
+    }
+
+'@
+Patch-Once $eyesFile37 '    [DllImport("user32.dll")] static extern bool PrintWindow(nint h, nint dc, uint flags);' ($cropMethod + '    [DllImport("user32.dll")] static extern bool PrintWindow(nint h, nint dc, uint flags);') 'vision window crop method'
+Patch-Once $toolsFile '    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(45) };' '    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(45) }; public static string LastCrop = "";' 'vision crop size field'
+Patch-Once $toolsFile '        var tmp = Path.Combine(Path.GetTempPath(), "dost-vision-" + Guid.NewGuid().ToString("n") + ".png");' '        var win = Desk.Working(); if (win == null) { LastCrop = "crop nahi mila, koi active window nahi"; return null; }' 'vision sirf active window'
+Patch-Once $toolsFile '            await Ocr.Save(tmp);' '            var crop = await Ocr.WindowCrop(win.Handle); if (crop == null) { LastCrop = "crop nahi mila"; return null; } LastCrop = "crop " + crop.OrigW + "x" + crop.OrigH + " -> " + crop.W + "x" + crop.H + (crop.Zoom ? " zoom" : crop.W < crop.OrigW ? " downscale" : ""); k.Show(new("notice", [new Notice("Vision crop: sirf active window " + (win.Title.Length > 60 ? win.Title[..60] : win.Title) + " (" + LastCrop + "), poori screen nahi bheji.")], null, 8));' 'vision crop lena notice'
+Patch-Once $toolsFile '            var bytes = await File.ReadAllBytesAsync(tmp, c);' '            var bytes = crop.Png;' 'vision crop memory se'
+Patch-Once $toolsFile '        finally { try { File.Delete(tmp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }' '' 'vision temp file khatam'
+Patch-Once $toolsFile 'Answer only from what is visible in the screenshot.' 'This picture is a crop of only the active window, not the whole screen. Answer only from what is visible in this crop.' 'vision crop prompt'
+Patch-Once $toolsFile '            return text is { Length: > 0 } ? (text.Length > 3000 ? text[..3000] : text) : null;' '            return text is { Length: > 0 } ? "[Vision " + LastCrop + ", sirf active window]\n" + (text.Length > 3000 ? text[..3000] : text) : null;' 'vision jawab crop size ke saath'
+Patch-Once $toolsFile 'new("screen_vision", "Actually see the screen as a picture,' 'new("screen_vision", "Actually see only the active window as a cropped picture, never the whole screen,' 'vision tool crop bayan'
+Patch-Once $toolsFile 'return seen ?? "Vision could not see the screen (no Gemini key, or the picture failed). Use screen_look and say plainly that the picture itself could not be checked.";' 'return seen ?? "Vision fail ho gaya, image check nahi ho saki (Gemini key nahi, ya crop nahi mila). Use screen_look and say plainly in Roman Urdu: image check nahi ho saki. Never guess the picture.";' 'vision fail saaf wajah'
+Patch-Once $toolsFile '"vision", q, "allow"' '"vision", q + " | " + DostVision.LastCrop, "allow"' 'vision trace crop size'
+Patch-Once $toolsFile '"vision", sight.Title, "allow"' '"vision", sight.Title + " | " + DostVision.LastCrop, "allow"' 'vision fallback trace crop size'
+$assistantFile37 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$convFile37 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+Patch-Once $assistantFile37 'call screen_vision with a short question and use what it actually sees, never guess the picture.' 'call screen_vision with a short question and use what it actually sees, never guess the picture. Vision sees only a crop of the active window, never the whole screen; if vision fails say plainly image check nahi ho saki.' 'persona vision crop chat'
+Patch-Once $convFile37 'call screen_vision with a short question and use what it actually sees, never guess the picture.' 'call screen_vision with a short question and use what it actually sees, never guess the picture. Vision sees only a crop of the active window, never the whole screen; if vision fails say plainly image check nahi ho saki.' 'persona vision crop voice'
+Write-Host 'vision crop lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
