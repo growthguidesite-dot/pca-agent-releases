@@ -1,6 +1,7 @@
 # Trial build: ITACHI ka asal C# code copy karke usi ka apna package.ps1 chalata hai.
 # Kuch badla nahi jata. MIT licence aur NOTICE installer ke andar package.ps1 khud rakhta hai.
 $ErrorActionPreference = 'Stop'
+trap { Write-Host ("::error::BUILD FAIL line " + $_.InvocationInfo.ScriptLineNumber + ": " + $_.Exception.Message); exit 1 }
 $here = $PSScriptRoot
 $work = Join-Path $here 'itachi-build'
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
