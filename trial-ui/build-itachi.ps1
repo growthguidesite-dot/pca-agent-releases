@@ -1498,8 +1498,8 @@ Write-Host 'part7 tayyar, packaging shuru'
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
 [IO.File]::WriteAllText($pkg, [IO.File]::ReadAllText($pkg).Replace('SmallestSize', 'Optimal'))
-& $pkg
-if ($LASTEXITCODE) { throw 'package.ps1 failed' }
+try { & $pkg } catch { Write-Host ("::error::PACKAGE FAIL: " + $_.Exception.Message); throw }
+if ($LASTEXITCODE) { Write-Host "::error::PACKAGE FAIL exit $LASTEXITCODE"; throw 'package.ps1 failed' }
 
 $exe = Get-ChildItem (Join-Path $root 'dist\release\*.exe') | Select-Object -First 1
 if (-not $exe) { throw 'installer not found' }
