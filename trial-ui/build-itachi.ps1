@@ -1492,6 +1492,7 @@ Patch-Once $convFile38 'After your reply he gets a short follow-up window to spe
 Patch-Once $assistantFile38 'There is no delete tool and you must never delete anything.' 'There is no file delete tool and you must never delete files; memory_delete only forgets a remembered thing when he himself asks.' 'persona file delete nahi chat'
 Patch-Once $convFile38 'There is no delete tool and you must never delete anything.' 'There is no file delete tool and you must never delete files; memory_delete only forgets a remembered thing when he himself asks.' 'persona file delete nahi voice'
 Write-Host 'memory baqi store lag gaya'
+Write-Host 'part7 tayyar, packaging shuru'
 
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
