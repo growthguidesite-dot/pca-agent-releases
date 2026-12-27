@@ -1,0 +1,296 @@
+// Part 7 Memory baqi store (0.9.38).
+// Semantic memory pehle se hai, woh dobara nahi banayi. Teen naye
+// store us ke saath hain:
+// 1) rules.md - user khud edit kar sakta hai, dost har jawab se
+//    pehle parhta hai aur usool follow karta hai. Secret line
+//    kabhi istemal nahi hoti, redact ho jati hai.
+// 2) Episodic - guftagu/trace se chhota khulasa date ke saath,
+//    taake purani baat nayi session mein yaad aye.
+// 3) Playbook - precondition + steps + verifier. Kaam se pehle
+//    shart check, baad mein done-condition verify, fail ho to
+//    playbook par failure aur wajah record, report lazmi.
+// Delete: jo yaad hai dikhao aur delete karne do. Delete ke baad
+// woh cheez semantic, episodic, playbook aur rules sab se gayab,
+// dobara istemal nahi hoti. Secret kabhi save nahi hota.
+using System.Text;
+using Itachi.Core;
+using Itachi.Core.Guardian;
+using Itachi.Core.Store;
+
+namespace Itachi.Service;
+
+public static class DostStores
+{
+    static readonly object Gate = new();
+    static bool _ready;
+
+    static string Cut(string? s, int n) => s is not { Length: > 0 } ? "" : s.Length > n ? s[..n] : s;
+    static string Norm(string? s) => string.Join(" ", (s ?? "").ToLowerInvariant()
+        .Split([' ', '\t', '\r', '\n', ',', '.', ';', ':', '!', '?', '"', '\'', '(', ')', '[', ']'],
+            StringSplitOptions.RemoveEmptyEntries));
+    static string[] Terms(string? s) => Norm(s).Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Where(t => t.Length > 2).Distinct().Take(16).ToArray();
+    static int Score(string hay, string[] terms) =>
+        terms.Count(t => hay.Contains(t, StringComparison.OrdinalIgnoreCase));
+
+    static void Ensure(Kernel k)
+    {
+        lock (Gate)
+        {
+            if (_ready) return;
+            k.Db.Exec("CREATE TABLE IF NOT EXISTS episodic(id TEXT PRIMARY KEY, at INTEGER NOT NULL, day TEXT NOT NULL, summary TEXT NOT NULL, norm TEXT NOT NULL, source TEXT NOT NULL)");
+            k.Db.Exec("CREATE INDEX IF NOT EXISTS ix_episodic_at ON episodic(at)");
+            k.Db.Exec("CREATE TABLE IF NOT EXISTS playbooks(name TEXT PRIMARY KEY, title TEXT NOT NULL, precondition TEXT NOT NULL, steps TEXT NOT NULL, verifier TEXT NOT NULL, runs INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, last_result TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL)");
+            _ready = true;
+        }
+    }
+
+    // ---------- rules.md ----------
+    public static string RulesPath => Paths.In("rules.md");
+
+    public static string ReadRules()
+    {
+        try
+        {
+            var path = RulesPath;
+            if (!File.Exists(path))
+                File.WriteAllText(path,
+                    "# Mere usool (rules.md)\n" +
+                    "# Ye file tum khud edit kar sakte ho. Dost har jawab se pehle ye parhta hai.\n" +
+                    "# Ek line mein ek usool likho, maslan: - YouTube hamesha Chrome web mein kholo.\n" +
+                    "# Secret yahan kabhi mat likho, woh istemal nahi hoga.\n");
+            var lines = File.ReadAllLines(path)
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0 && !l.StartsWith("#"))
+                .Select(l => l.TrimStart('-', '*', ' ').Trim())
+                .Where(l => l.Length > 0)
+                .Select(l => MemoryGuard.SecretWhy("Owner", "rule", l) != null ? "[secret wali line, istemal nahi]" : DostTrace.Redact(l))
+                .Take(40).ToList();
+            return lines.Count == 0 ? "" : string.Join("; ", lines);
+        }
+        catch (Exception) { return ""; }
+    }
+
+    public static string ShowRules() =>
+        "rules.md yahan hai: " + RulesPath + "\nUsool: " +
+        (ReadRules() is { Length: > 0 } r ? r : "abhi koi usool nahi likha. Tum file edit karke ya mujhe keh kar usool likhwa sakte ho.");
+
+    public static string SetRule(string rule)
+    {
+        rule = Cut((rule ?? "").Trim().TrimStart('-', '*', ' '), 300);
+        if (rule.Length < 4) return "refused: usool bohat chhota hai";
+        if (MemoryGuard.SecretWhy("Owner", "rule", rule) != null) return "refused: secret usool mein nahi likha jata";
+        try
+        {
+            _ = ReadRules();
+            var path = RulesPath;
+            var text = File.Exists(path) ? File.ReadAllText(path) : "";
+            if (Norm(text).Contains(Norm(rule))) return "saved: ye usool pehle se rules.md mein hai";
+            File.AppendAllText(path, "- " + rule + "\n");
+            return Norm(File.ReadAllText(path)).Contains(Norm(rule))
+                ? "saved: usool rules.md mein likh diya, ab follow karunga: " + rule
+                : "refused: rules.md mein likha verify nahi hua";
+        }
+        catch (Exception e) { return "refused: rules.md nahi likha gaya: " + e.Message; }
+    }
+
+    // ---------- episodic ----------
+    /// <summary>Har maani-khez owner baat ka chhota khulasa date ke
+    /// saath. Secret kabhi nahi, ek hi baat ek din mein dobara nahi.</summary>
+    public static void Episode(Kernel k, string ownerText, string via)
+    {
+        try
+        {
+            var owner = (ownerText ?? "").Trim();
+            if (owner.Length < 25) return;
+            if (MemoryGuard.SecretWhy("Owner", "note", owner) != null) return;
+            Ensure(k);
+            var summary = Cut(DostTrace.Redact(owner), 240);
+            var norm = Norm(summary);
+            var day = k.Clock.Now.LocalDateTime.ToString("yyyy-MM-dd");
+            var dup = k.Db.Query("SELECT id FROM episodic WHERE day=$day AND norm=$norm",
+                new { day, norm }, r => r.Str("id"));
+            if (dup.Count > 0) return;
+            k.Db.Exec("INSERT INTO episodic(id,at,day,summary,norm,source) VALUES($id,$at,$day,$summary,$norm,$source)",
+                new { id = Ids.New("epi"), at = k.Clock.Now, day, summary, norm = Cut(norm, 240), source = Cut(via, 30) });
+            k.Db.Exec("DELETE FROM episodic WHERE id IN (SELECT id FROM episodic ORDER BY at DESC LIMIT -1 OFFSET 500)");
+        }
+        catch (Exception) { /* episodic fail ho to asal kaam na rukay */ }
+    }
+
+    static List<(DateTimeOffset At, string Summary, string Source)> Episodes(Kernel k, string query, int limit)
+    {
+        Ensure(k);
+        var rows = k.Db.Query("SELECT at,summary,source FROM episodic ORDER BY at DESC LIMIT 300", null,
+            r => (At: r.Time("at"), Summary: r.Str("summary"), Source: r.Str("source")));
+        var terms = Terms(DostMemory.Expand(query));
+        if (terms.Length == 0) return rows.Take(limit).ToList();
+        return rows.Select(x => (x, S: Score(x.Summary, terms))).Where(x => x.S > 0)
+            .OrderByDescending(x => x.S).ThenByDescending(x => x.x.At).Take(limit).Select(x => x.x).ToList();
+    }
+
+    // ---------- playbook ----------
+    public static string SavePlaybook(Kernel k, string name, string precondition, string steps, string verifier)
+    {
+        name = Cut((name ?? "").Trim(), 80);
+        precondition = Cut((precondition ?? "").Trim(), 400);
+        steps = Cut((steps ?? "").Trim(), 1200);
+        verifier = Cut((verifier ?? "").Trim(), 400);
+        if (name.Length < 3 || steps.Length < 5 || verifier.Length < 3)
+            return "refused: playbook ke liye naam, steps aur verifier lazmi hain";
+        if (MemoryGuard.SecretWhy("Owner", name, precondition + " " + steps + " " + verifier) != null)
+            return "refused: secret playbook mein nahi rakha jata";
+        Ensure(k);
+        k.Db.Exec("INSERT INTO playbooks(name,title,precondition,steps,verifier,updated) VALUES($n,$t,$p,$s,$v,$now) ON CONFLICT(name) DO UPDATE SET title=$t, precondition=$p, steps=$s, verifier=$v, updated=$now",
+            new { n = Norm(name), t = name, p = precondition, s = steps, v = verifier, now = k.Clock.Now });
+        var back = FindPlaybook(k, name);
+        return back != null && back.Value.Steps == steps
+            ? "saved: playbook '" + name + "' save ho gaya. Shart: " + (precondition.Length > 0 ? precondition : "koi khaas shart nahi") + ". Verify: " + verifier
+            : "refused: playbook save verify nahi hua";
+    }
+
+    static (string Title, string Pre, string Steps, string Verifier, long Runs, long Failures, string Last)? FindPlaybook(Kernel k, string name)
+    {
+        Ensure(k);
+        var rows = k.Db.Query("SELECT title,precondition,steps,verifier,runs,failures,last_result FROM playbooks WHERE name=$n",
+            new { n = Norm(name) },
+            r => (Title: r.Str("title"), Pre: r.Str("precondition"), Steps: r.Str("steps"), Verifier: r.Str("verifier"),
+                  Runs: r.Int("runs"), Failures: r.Int("failures"), Last: r.Str("last_result")));
+        return rows.Count == 0 ? null : rows[0];
+    }
+
+    static List<(string Title, string Pre, string Steps, string Verifier, long Runs, long Failures, string Last)> Playbooks(Kernel k, string query, int limit)
+    {
+        Ensure(k);
+        var rows = k.Db.Query("SELECT title,precondition,steps,verifier,runs,failures,last_result FROM playbooks ORDER BY updated DESC LIMIT 100", null,
+            r => (Title: r.Str("title"), Pre: r.Str("precondition"), Steps: r.Str("steps"), Verifier: r.Str("verifier"),
+                  Runs: r.Int("runs"), Failures: r.Int("failures"), Last: r.Str("last_result")));
+        var terms = Terms(DostMemory.Expand(query));
+        if (terms.Length == 0) return rows.Take(limit).ToList();
+        return rows.Select(x => (x, S: Score(x.Title + " " + x.Steps, terms))).Where(x => x.S > 0)
+            .OrderByDescending(x => x.S).Take(limit).Select(x => x.x).ToList();
+    }
+
+    /// <summary>Kaam se pehle playbook ki shart. Model ko pehle
+    /// state_look se shart check karni hai, shart poori na ho to
+    /// ruk kar report, steps nahi chalane.</summary>
+    public static string CheckPlaybook(Kernel k, string name)
+    {
+        var p = FindPlaybook(k, name) ?? Playbooks(k, name, 1).Cast<(string, string, string, string, long, long, string)?>().FirstOrDefault();
+        if (p == null) return "Aisa koi playbook nahi hai: " + name + ". Pehle playbook_save se banao.";
+        var x = p.Value;
+        return "Playbook: " + x.Title + " (runs " + x.Runs + ", failures " + x.Failures +
+            (x.Last.Length > 0 ? ", aakhri natija: " + x.Last : "") + ")\n" +
+            "SHART pehle check karo state_look se: " + (x.Pre.Length > 0 ? x.Pre : "koi khaas shart nahi") +
+            ". Shart poori na ho to steps mat chalao, ruk kar wajah batao aur playbook_result fail record karo.\n" +
+            "Steps: " + x.Steps + "\n" +
+            "Done-condition verifier: " + x.Verifier +
+            ". Kaam ke baad ye verify karo, phir playbook_result mein pass ya fail wajah ke saath record karo. Verify baghair ho gaya mat kaho.";
+    }
+
+    public static string PlaybookResult(Kernel k, string name, bool pass, string why)
+    {
+        Ensure(k);
+        why = Cut(DostTrace.Redact((why ?? "").Trim()), 300);
+        var p = FindPlaybook(k, name);
+        if (p == null) return "refused: aisa playbook nahi hai: " + name;
+        var last = (pass ? "pass " : "fail ") + k.Clock.Now.LocalDateTime.ToString("d MMM h:mm tt") +
+            (why.Length > 0 ? ": " + why : "");
+        k.Db.Exec("UPDATE playbooks SET runs=runs+1, failures=failures+$f, last_result=$last, updated=$now WHERE name=$n",
+            new { f = pass ? 0 : 1, last, now = k.Clock.Now, n = Norm(name) });
+        if (!pass) DostTrace.Correction(k.Db, k.Clock.Now, "playbook fail: " + name + " - " + why);
+        var back = FindPlaybook(k, name);
+        return back != null && back.Value.Last == last
+            ? "recorded: playbook '" + name + "' " + last + " (runs " + back.Value.Runs + ", failures " + back.Value.Failures + ")" +
+              (pass ? "" : ". Fail report karna lazmi hai, ho gaya mat kaho, wajah batao aur zaroorat ho to playbook update karo.")
+            : "refused: playbook natija record verify nahi hua";
+    }
+
+    // ---------- dikhao aur delete ----------
+    public static string Show(Kernel k, string query)
+    {
+        Ensure(k);
+        var b = new StringBuilder();
+        b.Append("rules.md usool: ").Append(ReadRules() is { Length: > 0 } r ? r : "koi nahi").Append('\n');
+        var facts = string.IsNullOrWhiteSpace(query)
+            ? k.Memory.Entities().SelectMany(e => k.Memory.About(e.Id).Select(f => (Entity: e, Fact: f)))
+                .Where(x => !x.Fact.Stale(k.Clock.Now)).Take(30).ToList()
+            : k.Memory.Search(DostMemory.Expand(query), 20).Where(x => !x.Fact.Stale(k.Clock.Now)).ToList();
+        b.Append("Yaad ki hui baatein (semantic):\n");
+        b.Append(facts.Count == 0 ? "- kuch nahi\n" : string.Join("\n", facts.Select(x =>
+            "- " + x.Entity.Name + " | " + x.Fact.Key + ": " + x.Fact.Value +
+            (x.Fact.Certainty == Certainty.Confirmed ? "" : " (andaza hai, pakka nahi)"))) + "\n");
+        var eps = Episodes(k, query ?? "", 8);
+        b.Append("Purani guftagu ke khulasay (episodic):\n");
+        b.Append(eps.Count == 0 ? "- kuch nahi\n" : string.Join("\n", eps.Select(x =>
+            "- " + x.At.LocalDateTime.ToString("d MMM yyyy") + ": " + x.Summary)) + "\n");
+        var pbs = Playbooks(k, query ?? "", 8);
+        b.Append("Playbooks:\n");
+        b.Append(pbs.Count == 0 ? "- kuch nahi" : string.Join("\n", pbs.Select(x =>
+            "- " + x.Title + " | shart: " + x.Pre + " | verify: " + x.Verifier +
+            " | runs " + x.Runs + ", failures " + x.Failures)));
+        return Cut(b.ToString(), 6000);
+    }
+
+    /// <summary>Owner ke kehne par yaad delete: semantic, episodic,
+    /// playbook aur rules line sab se. Baad mein verify ke gayab hai.</summary>
+    public static string Delete(Kernel k, string query)
+    {
+        Ensure(k);
+        query = (query ?? "").Trim();
+        if (query.Length < 3) return "refused: kya delete karna hai, woh lafz batao";
+        var terms = Terms(DostMemory.Expand(query));
+        int facts = 0, eps = 0, pbs = 0, rules = 0;
+        foreach (var x in k.Memory.Search(DostMemory.Expand(query), 40).ToList())
+            if (Score(x.Fact.Key + " " + x.Fact.Value, terms) > 0 && k.Memory.Forget(x.Fact.Id, Origin.Owner)) facts++;
+        foreach (var x in Episodes(k, query, 100).ToList())
+            eps += k.Db.Exec("DELETE FROM episodic WHERE summary=$s", new { s = x.Summary });
+        foreach (var x in Playbooks(k, query, 20).ToList())
+            if (Score(x.Title, terms) > 0) pbs += k.Db.Exec("DELETE FROM playbooks WHERE name=$n", new { n = Norm(x.Title) });
+        try
+        {
+            var path = RulesPath;
+            if (File.Exists(path))
+            {
+                var keep = new List<string>();
+                foreach (var line in File.ReadAllLines(path))
+                {
+                    var body = line.Trim().TrimStart('-', '*', ' ').Trim();
+                    if (body.Length > 0 && !line.TrimStart().StartsWith("#") && Score(body, terms) >= Math.Max(1, terms.Length - 1)
+                        && Norm(body).Contains(Norm(query))) { rules++; continue; }
+                    keep.Add(line);
+                }
+                if (rules > 0) File.WriteAllLines(path, keep);
+            }
+        }
+        catch (Exception) { }
+        var left = k.Memory.Search(DostMemory.Expand(query), 10)
+            .Count(x => Score(x.Fact.Key + " " + x.Fact.Value, terms) > 0);
+        return "deleted: semantic " + facts + ", episodic " + eps + ", playbook " + pbs + ", rules line " + rules +
+            ". Verify: is lafz par baqi yaad " + left + ". Delete ki hui cheez ab istemal nahi hogi.";
+    }
+
+    /// <summary>Har jawab se pehle ka context: rules, episodic aur
+    /// mutaliqa playbook. Semantic facts Assistant khud jodta hai.</summary>
+    public static string Context(Kernel k, string text)
+    {
+        try
+        {
+            var b = new StringBuilder();
+            if (ReadRules() is { Length: > 0 } r)
+                b.Append(" Owner rules from rules.md, follow these: ").Append(Cut(r, 1200)).Append('.');
+            var eps = Episodes(k, text ?? "", 3);
+            if (eps.Count > 0)
+                b.Append(" From earlier days (episodic): ").Append(string.Join("; ", eps.Select(x =>
+                    x.At.LocalDateTime.ToString("d MMM") + ": " + Cut(x.Summary, 160)))).Append('.');
+            var pbs = Playbooks(k, text ?? "", 2);
+            if (pbs.Count > 0)
+                b.Append(" Saved playbook for this kind of work: ").Append(string.Join("; ", pbs.Select(x =>
+                    x.Title + " (shart: " + Cut(x.Pre, 120) + "; steps: " + Cut(x.Steps, 300) +
+                    "; verify: " + Cut(x.Verifier, 160) + ")")))
+                    .Append(". Before using a playbook call playbook_check, check its shart with state_look, and after the work record playbook_result pass or fail with the verifier result.");
+            return Cut(b.ToString(), 3000);
+        }
+        catch (Exception) { return ""; }
+    }
+}
