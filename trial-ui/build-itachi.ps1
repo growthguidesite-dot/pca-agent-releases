@@ -1187,6 +1187,32 @@ Patch-Once $assistantFile 'finally { _turn.Release(); }' 'finally { DostKill.Set
 Patch-Once $convFile 'only his resume brings you back.' 'only his resume, chalo, shuru karo or theek hai chal brings you back; Esc twice and takeover only stop the current work while you are working, the agent stays on and his next order runs normally.' 'kill persona halka voice'
 Write-Host 'kill switch halka fix lag gaya'
 
+# --- Atak fix (0.9.34): YouTube search par atka, awaaz atakti thi ---
+# Wajah saboot se: tool par koi waqt hadd nahi thi (Brain aur Live
+# dono await bina timeout), Look ka Patience 5 second, web retry 6
+# dafa 20 se kam elements par, OCR bhi 20 se kam par bina timeout,
+# is liye ek screen_look/state_look 15-20 second ja sakta tha aur
+# 40 steps mein turn minuteon atak sakta tha. Takeover sirf press/
+# type/browse par arm tha, screen parhne ke doran user window badal
+# le to purana search chalta rehta tha. Live tool Guardian.Stop se
+# juda hi nahi tha, barge-in awaaz to kaat-ta tha action nahi.
+# Fix: har tool ki waqt hadd, Look halka aur deadline ke andar,
+# Look ke doran takeover arm, window badle to purana action chor,
+# Live tool Guardian.Stop se juda, barge-in action bhi rokay.
+Patch-Once $sightFile 'const int Patience = 5000;' 'const int Patience = 2500;' 'look patience kam'
+Patch-Once $sightFile 'Guard(h); var down = raise && Win.IsIconic(h);' 'using var killArm = DostKill.Scope(); Guard(h); var front0 = Win.GetForegroundWindow(); var down = raise && Win.IsIconic(h);' 'look takeover arm'
+Patch-Once $sightFile 'var web = Browser(h) || Hosted(h); for (int i = 0; i < (down ? 8 : web ? 6 : 3) && !deaf && w.ElapsedMilliseconds < 2 * Patience && (web ? l.Count < 20 : l.Count < 8); i++)' 'var web = Browser(h) || Hosted(h); for (int i = 0; i < (down ? 4 : web ? 3 : 2) && !deaf && w.ElapsedMilliseconds < 6000 && Win.GetForegroundWindow() == front0 && (web ? l.Count(t => t.Kind == "link") < 3 && l.Count < 8 : l.Count < 8); i++)' 'look retry halka window check'
+Patch-Once $sightFile 'if (l.Count < 20) try { l.AddRange((await Lines(h)).Where(x => !l.Any(t => t.Name.Contains(x.Name, StringComparison.OrdinalIgnoreCase)))); } catch (InvalidOperationException) { }' 'if (l.Count < 4 && w.ElapsedMilliseconds < 6000 && Win.GetForegroundWindow() == front0) try { l.AddRange((await Lines(h).WaitAsync(TimeSpan.FromSeconds(3), c)).Where(x => !l.Any(t => t.Name.Contains(x.Name, StringComparison.OrdinalIgnoreCase)))); } catch (Exception ex) when (ex is InvalidOperationException or TimeoutException) { }' 'ocr sirf patli screen timeout'
+Patch-Once $sightFile 'var texts = show && !deaf ? await Within(() => Words(h, l), Patience, c) ?? [] : [];' 'var texts = show && !deaf && w.ElapsedMilliseconds < 6000 ? await Within(() => Words(h, l), Patience, c) ?? [] : [];' 'words deadline'
+Patch-Once $brainFile 'try { using var a = JsonDocument.Parse(raw.Length == 0 ? "{}" : raw); result = await tool.Run(a.RootElement.Clone(), c); }' 'try { using var a = JsonDocument.Parse(raw.Length == 0 ? "{}" : raw); using var tcts = CancellationTokenSource.CreateLinkedTokenSource(c); var limit = name is "screen_look" or "state_look" or "screen_vision" ? 15 : name is "web_read" or "news_search" or "explain" ? 60 : 25; tcts.CancelAfter(TimeSpan.FromSeconds(limit)); try { result = await tool.Run(a.RootElement.Clone(), tcts.Token).WaitAsync(TimeSpan.FromSeconds(limit + 5), c); } catch (TimeoutException) { result = "TOOL TIMEOUT: " + name + " atak gaya tha, " + limit + " second par rok diya hai. Do NOT say ho gaya. Tell the owner plainly it got stuck, then call state_look fresh before any next step."; } catch (OperationCanceledException) when (!c.IsCancellationRequested) { result = "TOOL TIMEOUT: " + name + " atak gaya tha ya user ne rok diya. Do NOT say ho gaya. Tell the owner plainly, then call state_look fresh before any next step."; } }' 'brain tool waqt hadd'
+Patch-Once $convFile 'k.Core("open", Tools.Doing(n)); try { return await t.Run(a, c); } finally { k.Core("close"); }' 'k.Core("open", Tools.Doing(n)); try { using var lt = CancellationTokenSource.CreateLinkedTokenSource(c, k.Guardian.Stop); var limit = n is "screen_look" or "state_look" or "screen_vision" ? 15 : n is "web_read" or "news_search" or "explain" ? 60 : 25; lt.CancelAfter(TimeSpan.FromSeconds(limit)); try { return await t.Run(a, lt.Token).WaitAsync(TimeSpan.FromSeconds(limit + 5), c); } catch (TimeoutException) { return "TOOL TIMEOUT: " + n + " atak gaya tha, rok diya hai. Ho gaya mat kaho, wajah batao aur state_look se naya state lo."; } catch (OperationCanceledException) when (!c.IsCancellationRequested) { return "TOOL TIMEOUT: " + n + " atak gaya tha ya user ne rok diya. Ho gaya mat kaho, wajah batao aur state_look se naya state lo."; } } finally { k.Core("close"); }' 'live tool waqt hadd guardian juda'
+Patch-Once $echoFile '_bargeUntil = DateTime.UtcNow.AddMilliseconds(1200); Hush(); _replying = false;' '_bargeUntil = DateTime.UtcNow.AddMilliseconds(1200); Hush(); k.Guardian.SoftStop("barge-in"); k.Assistant.Interrupt(); _replying = false;' 'barge action bhi rokay'
+Patch-Once $handsFile 'after = Win.Title(shown);' 'after = Win.Title(shown); if (i >= 9 && front != 0 && front != t.Window && !Desk.Own.Contains(Win.Pid(front)) && !(want.Length > 0 && DostVerify.Contains(after, want))) return (false, true, "window badal gayi, purana action chor diya", after);' 'press window badle chor do'
+Patch-Once $assistantFile 'DostKill.SetWorking(true); _run = CancellationTokenSource.CreateLinkedTokenSource(outer, k.Guardian.Stop);' 'DostKill.SetWorking(true); _run = CancellationTokenSource.CreateLinkedTokenSource(outer, k.Guardian.Stop); _run.CancelAfter(TimeSpan.FromMinutes(4));' 'turn waqt hadd'
+Patch-Once $assistantFile 'Trace: when he asks trace dikhao' 'Tool timeout: if a tool result says TOOL TIMEOUT, tell him plainly in Roman Urdu it got stuck and was stopped, never say ho gaya, and call state_look fresh before deciding the next step. Trace: when he asks trace dikhao' 'timeout persona chat'
+Patch-Once $convFile 'Trace: when he asks trace dikhao' 'Tool timeout: if a tool result says TOOL TIMEOUT, tell him plainly in Roman Urdu it got stuck and was stopped, never say ho gaya, and call state_look fresh before deciding the next step. Trace: when he asks trace dikhao' 'timeout persona voice'
+Write-Host 'atak fix lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
