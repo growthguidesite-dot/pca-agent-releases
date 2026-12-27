@@ -1213,6 +1213,132 @@ Patch-Once $assistantFile 'Trace: when he asks trace dikhao' 'Tool timeout: if a
 Patch-Once $convFile 'Trace: when he asks trace dikhao' 'Tool timeout: if a tool result says TOOL TIMEOUT, tell him plainly in Roman Urdu it got stuck and was stopped, never say ho gaya, and call state_look fresh before deciding the next step. Trace: when he asks trace dikhao' 'timeout persona voice'
 Write-Host 'atak fix lag gaya'
 
+# --- Local hatao (0.9.35): sirf Gemini cloud, local server band ---
+# Wajah user report: local server is PC par nahi chal raha, error
+# aata hai. Code check: typed/action/memory pehle Gemini jata tha
+# lekin Gemini rest/limit/fail par local Gemma fallback tha, private
+# extract (Gmail, research ideas) local mangta tha, warm routine aur
+# voice mein local model garam hota tha, voice fail par Whisper
+# local server aur Kokoro local voice chalti thi, custom provider
+# se Ollama/LM Studio local server bhi lag sakta tha. Dell par GPU
+# nahi, ye sab atak/error ka sabab tha. Ab local mind hamesha band,
+# Order sirf Gemini, private kaam bhi Gemini par, voice sirf
+# Gemini Live, local download band. Hadd: Gemini key/internet na ho
+# to jawab nahi ayega, saaf wajah ayegi, local fallback nahi hoga.
+# Private cheez (mail/memory) ab Gemini ko jayegi jab kaam usay
+# mangay, kyunke local rasta user ne band karwaya hai.
+$brainFile35 = Join-Path $root 'src\Itachi.Service\Brain.cs'
+$cloudFile35 = Join-Path $root 'src\Itachi.Service\Cloud.cs'
+$progFile35 = Join-Path $root 'src\Itachi.Service\Program.cs'
+$convFile35 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$speechFile35 = Join-Path $root 'src\Itachi.Service\Voice\Speech.cs'
+$partsFile35 = Join-Path $root 'src\Itachi.Service\Parts.cs'
+$gmailFile35 = Join-Path $root 'src\Itachi.Service\Connect\Gmail.cs'
+$ctlFile35 = Join-Path $root 'src\Itachi.Control\Program.cs'
+$setupUi35 = Join-Path $root 'src\Itachi.Control\Setup.cs'
+Patch-Once $brainFile35 'public bool Available => settings.Flag("mind.local", true) && File.Exists(Exe) && File.Exists(Model);' 'public bool Available => false; // local server hata diya, sirf Gemini cloud' 'local mind band'
+Patch-Once $brainFile35 'public bool Available(bool privateOnly = false) => _minds.Any(m => m.Available && (m.Private || !privateOnly));' 'public bool Available(bool privateOnly = false) => _minds.Any(m => m.Available && m.Id != "local");' 'cortex sirf cloud'
+Patch-Once $brainFile35 'IEnumerable<IMind> Order(bool privateOnly) => _minds.Where(m => m.Available && (m.Private || !privateOnly)).OrderBy(m => settings.Get("mind.prefer", "cloud") is var first && (m.Id == first || first == "cloud" && m.Id != "local") ? 0 : 1);' 'IEnumerable<IMind> Order(bool privateOnly) => _minds.Where(m => m.Available && m.Id != "local");' 'order sirf gemini private bhi'
+Patch-Once $brainFile35 'public sealed partial class Cortex(IEnumerable<IMind> minds, Settings settings, Usage usage)' 'public sealed partial class Cortex(IEnumerable<IMind> minds, Usage usage)' 'cortex settings param band'
+$kernelFile35 = Join-Path $root 'src\Itachi.Service\Kernel.cs'
+Patch-Once $kernelFile35 'Cortex = new(minds?.Invoke(this) ?? [Local, Cloud], Settings, Usage);' 'Cortex = new(minds?.Invoke(this) ?? [Local, Cloud], Usage);' 'kernel cortex sirf usage'
+$brainText35 = [IO.File]::ReadAllText($brainFile35)
+$noModel35 = 'throw last ?? new InvalidOperationException("No thinking model is available right now.");'
+if (([regex]::Matches($brainText35, [regex]::Escape($noModel35))).Count -ne 2) { throw 'no model anchor count bad 0.9.35' }
+[IO.File]::WriteAllText($brainFile35, $brainText35.Replace($noModel35, 'throw last ?? new InvalidOperationException("Yaar Gemini nahi chala. Key aur internet check karo, local server band hai.");'))
+Write-Host 'local hatao: gemini na chale saaf wajah lag gayi'
+Patch-Once $cloudFile35 'public Provider Chosen => Provider.Of(settings.Get("cloud.provider", "gemini")) ?? Provider.All[0];' 'public Provider Chosen => Provider.All[0]; // sirf Gemini, custom local server bhi band' 'chosen sirf gemini'
+Patch-Once $cloudFile35 'public static bool Away(Settings s) => s.Flag("mind.cloud") && !s.Flag("cloud.private") && !(s.Get("cloud.provider", "gemini") == "custom" && Here(s.Get("cloud.url", "")));' 'public static bool Away(Settings s) => true;' 'away hamesha gemini'
+Patch-Once $cloudFile35 'public bool Available => (settings.Flag("mind.cloud") || secrets.Has("gemini")) && Ready(Chosen) && DateTime.UtcNow > _rest && Today < settings.Number("cloud.day", settings.Number("gemini.day", 200));' 'public bool Available => secrets.Has("gemini") && Ready(Chosen);' 'gemini rest limit par local nahi'
+Patch-Once $progFile35 'k.Settings.Set("typed.gemini.v1", "true", Origin.Owner); }' 'k.Settings.Set("typed.gemini.v1", "true", Origin.Owner); } if (!k.Settings.Flag("local.off.v1")) { k.Settings.Set("mind.local", "false", Origin.Owner); k.Settings.Set("mind.prefer", "cloud", Origin.Owner); k.Settings.Set("mind.cloud", "true", Origin.Owner); k.Settings.Set("cloud.provider", "gemini", Origin.Owner); k.Settings.Set("cloud.private", "true", Origin.Owner); k.Settings.Set("voice.provider", "gemini", Origin.Owner); if (k.Settings.Get("gemini.model") is null or "gemini-flash-latest") k.Settings.Set("gemini.model", "gemini-flash-lite-latest", Origin.Owner); k.Settings.Set("local.off.v1", "true", Origin.Owner); }' 'purani local setting cloud migration'
+Patch-Once $progFile35 'k.On("warm", _ => { if (k.Settings.Get("mind.prefer", "cloud") == "local") k.Local.Warm(); return Done; });' 'k.On("warm", _ => Done);' 'typing warm band'
+Patch-Once $progFile35 'if (here && t >= r.Start.AddMinutes(-12) && t < r.Start.AddMinutes(5)) k.Local.Warm(); // ready by the time work starts' '// local warm band hai, sirf Gemini' 'routine warm band'
+Patch-Once $progFile35 'voice = k.Secrets.Has("gemini") ? "gemini" : "local"' 'voice = "gemini"' 'ai voice sirf gemini'
+Patch-Once $progFile35 'providers = Provider.All.Select' 'providers = Provider.All.Where(p => p.Id == "gemini").Select' 'settings sirf gemini provider'
+Patch-Once $convFile35 'if (_live?.Open != true && !Whisper.Installed)' 'if (_live?.Open != true)' 'voice sirf gemini live'
+Patch-Once $convFile35 'if (_live?.Open != true) { k.Local.Warm(); _ = Task.Run(async () => { try { await Task.WhenAll(_asr.Ready(), _local.Available ? Rehearse() : Task.CompletedTask); } catch (Exception e) { Log.Error("voice start", e); } }); }' '// local voice warm band hai, sirf Gemini Live' 'voice local warm band'
+Patch-Once $convFile35 'else { Set(Talk.Listening); _ = Task.Run(() => _asr.Ready()); }' 'else { k.Show(new("notice", [new Notice("Yaar Gemini voice band ho gayi. Wajah: " + e.Message + " Dobara Ctrl+Alt+V dabao.", "warn")], null, 14)); Rest(); }' 'live band local fallback nahi'
+Patch-Once $convFile35 'foreach (var v in new ITalk[] { _local, _last })' 'foreach (var v in new ITalk[] { _last })' 'notice awaaz windows sirf'
+Patch-Once $convFile35 'public string Provider => _live?.Open == true ? "gemini-live" : "local";' 'public string Provider => _live?.Open == true ? "gemini-live" : "band";' 'voice provider band nishan'
+Patch-Once $speechFile35 'public static bool Installed => File.Exists(Exe) && File.Exists(Model);' 'public static bool Installed => false;' 'whisper server band'
+Patch-Once $speechFile35 'public string Id => "kokoro"; public bool Available => File.Exists(Where.Kokoro("model.onnx"));' 'public string Id => "kokoro"; public bool Available => false;' 'kokoro band'
+Patch-Once $assistantFile 'var mind = k.Cortex.Available() ? k.Local.Running ? "loaded" : "ready, loads when needed" : "not installed";' 'var mind = k.Cortex.Available() ? "ready" : "key ya internet check karo";' 'health gemini halat'
+Patch-Once $assistantFile 'new("Local model", mind)' 'new("Gemini", mind)' 'health gemini label'
+Patch-Once $gmailFile35 'messages are waiting for the local model, which is paused.' 'messages Gemini ke intezar mein hain.' 'gmail local lafz band'
+Patch-Once $partsFile35 'parts = _all.Select' 'parts = _all.Where(p => !p.Id.StartsWith("mind.") && p.Id is not ("voice" or "hearing")).Select' 'local download list band'
+Patch-Once $partsFile35 'var p = _all.FirstOrDefault(x => x.Id == id) ?? throw new ArgumentException("Unknown download."); var left =' 'if (id.StartsWith("mind.") || id is "voice" or "hearing") throw new InvalidOperationException("Yaar local server band hai, sirf Gemini chalega."); var p = _all.FirstOrDefault(x => x.Id == id) ?? throw new ArgumentException("Unknown download."); var left =' 'local download rok'
+Patch-Once $ctlFile35 'Text(v.Str("provider") == "gemini-live" ? "Gemini Live" : "This PC", 16, Good)' 'Text(v.Str("provider") == "gemini-live" ? "Gemini Live" : "Band hai", 16, Good)' 'voice halat band'
+Patch-Once $ctlFile35 'Row("Voice service", "Gemini is the natural voice and needs a key. Without one, or offline, I use what is on this PC, which needs the offline voice and hearing.", Pick("Voice service", [("gemini", "Gemini first"), ("local", "Only this PC")], V("voice.provider", "gemini"), Keep("voice.provider")))' 'Row("Voice service", "Sirf Gemini Live. Local voice band hai.", Text("Gemini Live", 16, Good))' 'voice service sirf gemini'
+Patch-Span $ctlFile35 '        Put(Row("English voice on this PC"' 'Row("Gemini voice"' '        Put(' 'local voice rows band'
+Patch-Once $ctlFile35 'Row("Speed of the voice on this PC", "1 is normal."' 'Row("Speed of the notice voice", "1 is normal."' 'speed label'
+Patch-Once $ctlFile35 'Row("Local model", s.GetProperty("localModel").Str("suspended") is { } w ? $"Paused because {w}." : null, Text(s.GetProperty("localModel").Bool("running") == true ? "Loaded" : "Asleep", 16, Mist))' 'Row("Local server", null, Text("Band hai, sirf Gemini", 16, Mist))' 'status local band'
+Patch-Once $setupUi35 'var ai = await Call("ai"); var on = ai.Bool("on") == true;' 'var ai = await Call("ai"); var on = true;' 'ai hamesha gemini on'
+Patch-Once $setupUi35 'Row("Use an online AI", "Your questions then go to the service below, under your own key.", Switch("Use an online AI", on, async v => { await Keep("mind.cloud")(v); await Go("AI"); }))' 'Row("Gemini cloud", "Local server band hai. Sawal Gemini ko jayenge, tumhari apni key se.", Text("On", 16, Good))' 'online switch band'
+Patch-Once $setupUi35 ', Row("Most requests in a day", "I stop asking the online AI after this many. One question can take several requests.", Field("Most requests in a day", V("cloud.day", "200"), Keep("cloud.day"), 80))' '' 'daily limit row band'
+Patch-Once $setupUi35 'Row("Use the offline AI", "Off leaves its files in place.", Switch("Use the offline AI", V("mind.local", "true") == "true", Keep("mind.local")))' 'Row("Local server", "Band hai. Sirf Gemini cloud chalega.", Text("Band", 16, Mist))' 'offline ai switch band'
+Patch-Once $setupUi35 ', Row("Size to use", "If more than one is installed.", Pick("Size to use", [("small", "Small"), ("medium", "Medium"), ("large", "Large")], V("mind.size", "large"), Keep("mind.size"))), Row("A model file of your own", "The full path of a .gguf file. Empty uses the choice above.", Field("A model file of your own", V("mind.path", ""), Keep("mind.path"), 340))' '' 'local size model rows band'
+Write-Host 'local hatao fix lag gaya'
+
+# --- Awaaz atakna + atka action (0.9.35, user report 15:21) ---
+# Saboot code se: (1) Settings.Get har baar SQLite query thi, ek hi
+# DB lock ke saath. Mic thread har 32ms frame par headphones setting
+# parhta tha, speaker har buffer par mute+volume, yani awaaz wali
+# thread database lock par ruk sakti thi. Ab settings cache hai.
+# (2) Speaker buffer sirf 60ms tha, Gemini chunk zara late aaye to
+# khamoshi beech mein ghus jati thi. Ab 180ms jitter buffer hai,
+# chhoti baat 140ms baad khud chal parti hai. (3) Barge-in apni
+# awaaz par bhi kat sakta tha: threshold .028/45% aur 7 points,
+# katne ke baad 1200ms awaaz phenki jati thi. Ab threshold
+# .045/80%, 10 points, phenkna 350ms, aur bina echo-cancel ke
+# Ears ka Started apni awaaz par nahi katay ga, asal zor ki awaaz
+# barge-in se katay gi. (4) Mic frame network slow ho to purani
+# awaaz queue mein jam kar burst jati thi, ab stale frame girta hai.
+# (5) Screen parhna: Within timeout par purana UIA kaam peeche
+# chalta rehta tha aur naye look us par pile hotay thay, Press
+# check har 110ms pura Snapshot leta tha. Ab ek waqt mein ek UIA
+# look, deadline 6s se 3.5s, Snapshot har chauthe check par,
+# vision fallback sirf 4 se kam items par. (6) Tool timeout par
+# WaitAsync purana kaam chor deta tha lekin woh peeche chal sakta
+# tha aur One semaphore pakray rakhta tha, naya action queue mein
+# atak jata tha. Ab timeout par SoftStop + screen par wajah,
+# Press/Type One ke liye sirf 3 second wait karke saaf mana,
+# aur 75 second watchdog atka kaam rok kar wajah batata hai.
+$audioFile35 = Join-Path $root 'src\Itachi.Service\Voice\Audio.cs'
+$liveFile35 = Join-Path $root 'src\Itachi.Service\Voice\Live.cs'
+$eventsFile35 = Join-Path $root 'src\Itachi.Core\Store\Events.cs'
+Patch-Once $eventsFile35 'using System.Text.Json;' 'using System.Collections.Concurrent; using System.Text.Json;' 'settings cache using'
+Patch-Once $eventsFile35 'public string? Get(string key) => db.Scalar("SELECT value FROM settings WHERE key=$key", new { key }) as string;' 'readonly ConcurrentDictionary<string, string> _cache = new(); public string? Get(string key) { if (_cache.TryGetValue(key, out var hit)) return hit == "\0" ? null : hit; var v = db.Scalar("SELECT value FROM settings WHERE key=$key", new { key }) as string; _cache[key] = v ?? "\0"; return v; }' 'settings cache get'
+Patch-Once $eventsFile35 'db.Exec("INSERT INTO settings VALUES($key,$value,$now) ON CONFLICT(key) DO UPDATE SET value=$value, updated=$now", new { key, value, now = clock.Now });' 'db.Exec("INSERT INTO settings VALUES($key,$value,$now) ON CONFLICT(key) DO UPDATE SET value=$value, updated=$now", new { key, value, now = clock.Now }); _cache[key] = value;' 'settings cache set'
+Patch-Once $audioFile35 'public const int Rate = 24000; readonly Queue<float> _q = new(); readonly object _gate = new(); Thread? _t; volatile bool _run; TaskCompletionSource _drained = Done();' 'public const int Rate = 24000; readonly Queue<float> _q = new(); readonly object _gate = new(); Thread? _t; volatile bool _run; TaskCompletionSource _drained = Done(); bool _ready; long _lastPlay;' 'speaker jitter fields'
+Patch-Once $audioFile35 'lock (_gate) { if (_drained.Task.IsCompleted) _drained = new(TaskCreationOptions.RunContinuationsAsynchronously); foreach (var x in s) _q.Enqueue(x); if (_run) return; _run = true; }' 'lock (_gate) { if (_drained.Task.IsCompleted) _drained = new(TaskCreationOptions.RunContinuationsAsynchronously); foreach (var x in s) _q.Enqueue(x); _lastPlay = Environment.TickCount64; if (_q.Count >= Rate * 18 / 100) _ready = true; if (_run) return; _run = true; }' 'speaker jitter bharna'
+Patch-Once $audioFile35 'public void Cut() { lock (_gate) { if (_q.Count > 240) {' 'public void Cut() { lock (_gate) { _ready = false; if (_q.Count > 240) {' 'speaker cut jitter band'
+Patch-Once $audioFile35 'lock (_gate) { for (; got < n && _q.Count > 0; got++) {' 'lock (_gate) { if (!_ready && _q.Count > 0 && Environment.TickCount64 - _lastPlay > 140) _ready = true; for (; _ready && got < n && _q.Count > 0; got++) {' 'speaker jitter chalana'
+Patch-Once $audioFile35 'if (got == 0 && quiet >= size && !_drained.Task.IsCompleted) _drained.TrySetResult();' 'if (_q.Count == 0) _ready = false; if (got == 0 && _q.Count == 0 && quiet >= size && !_drained.Task.IsCompleted) _drained.TrySetResult();' 'speaker drained asal khali'
+Patch-Once $convFile35 'rms > Math.Max(.028f, _out.Level * .45f)' 'rms > Math.Max(.045f, _out.Level * .8f)' 'barge threshold uncha'
+Patch-Once $convFile35 '_barge += rms > Math.Max(.042f, _out.Level * .65f) ? 2 : 1; if (_barge >= 7)' '_barge += rms > Math.Max(.07f, _out.Level * 1.0f) ? 2 : 1; if (_barge >= 10)' 'barge points zyada'
+Patch-Once $convFile35 '_bargeUntil = DateTime.UtcNow.AddMilliseconds(1200)' '_bargeUntil = DateTime.UtcNow.AddMilliseconds(350)' 'barge awaaz phenkna kam'
+Patch-Once $convFile35 'if (!_mic.Echo && !k.Settings.Flag("voice.headphones") && _out.Level > .02f) return;' 'if (!_mic.Echo && !k.Settings.Flag("voice.headphones")) return;' 'apni awaaz par katna band'
+Patch-Once $liveFile35 'public Task Hear(float[] frame) { var b = new byte[frame.Length * 2];' 'public Task Hear(float[] frame) { if (_send.CurrentCount == 0) return Task.CompletedTask; var b = new byte[frame.Length * 2];' 'purani mic awaaz queue band'
+Patch-Once $sightFile 'const int Patience = 2500;' 'const int Patience = 1800;' 'look patience aur kam'
+$sightText35 = [IO.File]::ReadAllText($sightFile)
+if (([regex]::Matches($sightText35, [regex]::Escape('w.ElapsedMilliseconds < 6000'))).Count -ne 3) { throw 'look deadline anchor count bad 0.9.35' }
+[IO.File]::WriteAllText($sightFile, $sightText35.Replace('w.ElapsedMilliseconds < 6000', 'w.ElapsedMilliseconds < 3500'))
+Write-Host 'awaaz fix: look deadline 3.5 second lag gaya'
+Patch-Once $sightFile 'public static async Task<List<T>?> Within<T>(Func<List<T>> ask, int ms, CancellationToken c) { try { return await Task.Run(ask, c).WaitAsync(TimeSpan.FromMilliseconds(ms), c); } catch (TimeoutException) { return null; } }' 'static readonly SemaphoreSlim UiaGate = new(1); public static async Task<List<T>?> Within<T>(Func<List<T>> ask, int ms, CancellationToken c) { if (!await UiaGate.WaitAsync(ms, c)) return null; var run = Task.Run(ask); _ = run.ContinueWith(_ => UiaGate.Release(), TaskScheduler.Default); try { return await run.WaitAsync(TimeSpan.FromMilliseconds(ms), c); } catch (TimeoutException) { return null; } }' 'uia look pile band'
+Patch-Once $handsFile 'changed = changed || after != title || front != t.Window || Snapshot(t.Window) != before;' 'changed = changed || after != title || front != t.Window || i % 4 == 3 && Snapshot(t.Window) != before;' 'press snapshot halka'
+$handsText35 = [IO.File]::ReadAllText($handsFile)
+if (([regex]::Matches($handsText35, [regex]::Escape('await One.WaitAsync(c);'))).Count -ne 2) { throw 'one wait anchor count bad 0.9.35' }
+[IO.File]::WriteAllText($handsFile, $handsText35.Replace('await One.WaitAsync(c);', 'if (!await One.WaitAsync(TimeSpan.FromSeconds(3), c)) return new(false, "Purana action abhi atka hai, naya action nahi chalaya. Thora ruk kar dobara kaho.");'))
+Write-Host 'awaaz fix: purana action queue band lag gaya'
+Patch-Once $toolsFile 'if (sight.All.Count < 8) { var vis =' 'if (sight.All.Count < 4) { var vis =' 'vision fallback kam'
+Patch-Once $convFile35 'catch (TimeoutException) { return "TOOL TIMEOUT: " + n + " atak gaya tha, rok diya hai. Ho gaya mat kaho, wajah batao aur state_look se naya state lo."; }' 'catch (TimeoutException) { k.Guardian.SoftStop("tool timeout"); k.Show(new("notice", [new Notice("Yaar " + n + " atak gaya tha, rok diya hai. Ho gaya nahi hai, screen ya tool jawab nahi de raha tha.", "warn")], null, 14)); return "TOOL TIMEOUT: " + n + " atak gaya tha, rok diya hai. Ho gaya mat kaho, wajah batao. Is turn mein doosra action tool mat chalao."; }' 'tool timeout rok wajah'
+Patch-Once $brainFile35 'result = "TOOL TIMEOUT: " + name + " atak gaya tha, " + limit + " second par rok diya hai. Do NOT say ho gaya. Tell the owner plainly it got stuck, then call state_look fresh before any next step.";' 'result = "TOOL TIMEOUT: " + name + " atak gaya tha, " + limit + " second par rok diya hai. Do NOT say ho gaya. Tell the owner plainly it got stuck and why. Do not call another action tool in this turn.";' 'typed tool timeout rok'
+Patch-Once $convFile35 'DateTime _again; int _tries; DateTime _until, _rest, _wokeAt, _speechAt, _heardAt, _echoUntil, _bargeUntil;' 'DateTime _again; int _tries; DateTime _until, _rest, _wokeAt, _speechAt, _heardAt, _echoUntil, _bargeUntil, _callAt, _audioAt;' 'watchdog waqt fields'
+Patch-Once $convFile35 'l.Run = async (n, a, c) => { _calling = true;' 'l.Run = async (n, a, c) => { _calling = true; _callAt = DateTime.UtcNow;' 'tool shuru waqt'
+Patch-Once $convFile35 'l.Audio += s => { Settle();' 'l.Audio += s => { _audioAt = DateTime.UtcNow; Settle();' 'awaaz aakhri waqt'
+Patch-Once $convFile35 'Reopen(); if (State == Talk.Listening && DateTime.UtcNow > _until)' 'if (_calling && _callAt != default && DateTime.UtcNow - _callAt > TimeSpan.FromSeconds(75)) { _calling = false; k.Guardian.SoftStop("tool watchdog"); k.Show(new("notice", [new Notice("Yaar kaam atak gaya tha, rok diya hai. Ho gaya nahi hai. Dobara kaho, naya state dekh kar karunga.", "warn")], null, 14)); Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); } if (_replying && _out.Queued == 0 && _audioAt != default && DateTime.UtcNow - _audioAt > TimeSpan.FromSeconds(20) && !_calling) { _replying = false; Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9); } Reopen(); if (State == Talk.Listening && DateTime.UtcNow > _until)' 'atka kaam watchdog wajah'
+Write-Host 'awaaz atakna fix lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
