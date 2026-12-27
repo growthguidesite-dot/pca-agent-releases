@@ -1,0 +1,413 @@
+// Part 8 CDP / COM (0.9.39), aakhri part.
+// Sensor priority: API/COM/CDP pehle, UIA baad mein, screenshot
+// aakhir mein. Browser Chrome DevTools Protocol se seedha parha
+// jata hai: tabs ki list, doosri tab ka data tab band kiye
+// baghair, heading aur form field naam. Chrome mein CDP port
+// khula na ho to saaf wajah aur UIA fallback ki hidayat, jhoot
+// nahi. Do Chrome profiles ka khayal: har profile ka apna
+// DevToolsActivePort dekha jata hai, profile naam Local State se
+// aata hai, guess kabhi nahi.
+// Excel COM: cell parho, doosri cell likho, wapas parh kar
+// verify. Word COM: heading add, save sirf approval ke baad.
+// Office na ho ya khula na ho to saaf wajah. Parhna approval
+// nahi mangta, overwrite aur save approval mangte hain.
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using Itachi.Core;
+using Itachi.Core.Guardian;
+
+namespace Itachi.Service;
+
+public static class DostApps
+{
+    static string Cut(string? s, int n) => s is not { Length: > 0 } ? "" : s.Length > n ? s[..n] + "..." : s;
+
+    static void Trace(Kernel k, string planned, string method, string target, bool ok, long ms) =>
+        DostTrace.Record(k.Db, k.Clock.Now, Ids.New("act"), "part8 apps", planned, method, target,
+            "allow", false, ok ? "verified: done" : "failed", ok, ms);
+
+    // ---------------- Browser CDP ----------------
+
+    sealed record Tab(string Profile, string Title, string Url, string Ws, int Port);
+
+    static string ChromeRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Google", "Chrome", "User Data");
+
+    /// <summary>Har Chrome profile ka naam Local State se, guess nahi.
+    /// Naam na mile to folder naam hi profile hai.</summary>
+    static Dictionary<string, string> ProfileNames()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var state = Path.Combine(ChromeRoot, "Local State");
+            if (!File.Exists(state)) return map;
+            using var doc = JsonDocument.Parse(File.ReadAllText(state));
+            if (doc.RootElement.TryGetProperty("profile", out var p)
+                && p.TryGetProperty("info_cache", out var cache))
+                foreach (var item in cache.EnumerateObject())
+                    if (item.Value.TryGetProperty("name", out var n) && n.GetString() is { Length: > 0 } name)
+                        map[item.Name] = name;
+        }
+        catch (Exception) { }
+        return map;
+    }
+
+    /// <summary>CDP port kahan hai: har profile ka DevToolsActivePort,
+    /// phir aam port 9222-9225. Port mile to tabs HTTP se parho.</summary>
+    static async Task<List<Tab>> Tabs(CancellationToken c)
+    {
+        var ports = new List<(string Profile, int Port)>();
+        var names = ProfileNames();
+        try
+        {
+            if (Directory.Exists(ChromeRoot))
+                foreach (var dir in Directory.EnumerateDirectories(ChromeRoot))
+                {
+                    var f = Path.Combine(dir, "DevToolsActivePort");
+                    if (!File.Exists(f)) continue;
+                    var first = File.ReadLines(f).FirstOrDefault()?.Trim();
+                    if (int.TryParse(first, out var port) && port > 0)
+                    {
+                        var folder = Path.GetFileName(dir);
+                        ports.Add((names.TryGetValue(folder, out var nm) ? nm + " (" + folder + ")" : folder, port));
+                    }
+                }
+        }
+        catch (Exception) { }
+        foreach (var p in new[] { 9222, 9223, 9224, 9225 })
+            if (!ports.Any(x => x.Port == p)) ports.Add(("Chrome", p));
+
+        var tabs = new List<Tab>();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        foreach (var (profile, port) in ports)
+        {
+            try
+            {
+                var json = await http.GetStringAsync($"http://127.0.0.1:{port}/json/list", c);
+                using var doc = JsonDocument.Parse(json);
+                foreach (var t in doc.RootElement.EnumerateArray())
+                {
+                    if ((t.TryGetProperty("type", out var ty) ? ty.GetString() : "") != "page") continue;
+                    var ws = t.TryGetProperty("webSocketDebuggerUrl", out var w) ? w.GetString() ?? "" : "";
+                    if (ws.Length == 0) continue;
+                    tabs.Add(new Tab(profile,
+                        t.TryGetProperty("title", out var ti) ? ti.GetString() ?? "" : "",
+                        t.TryGetProperty("url", out var u) ? u.GetString() ?? "" : "", ws, port));
+                }
+            }
+            catch (Exception) { /* is port par CDP nahi hai */ }
+        }
+        return tabs;
+    }
+
+    const string NoCdp =
+        "CDP nahi mila: Chrome ka DevTools port khula nahi hai, is liye tabs seedha andar se nahi parh sakta. " +
+        "Ye jhoot nahi bolunga ke parh liya. Fallback UIA hai: windows_list aur state_look se khuli Chrome windows dekho, " +
+        "sahi profile title ya profile naam se pehchano guess mat karo, phir screen_look se tab parho. Tab band mat karo. " +
+        "CDP chahiye to Chrome ko remote debugging port ke saath kholna parega, woh owner ki marzi hai.";
+
+    public static async Task<string> BrowserTabs(Kernel k, CancellationToken c)
+    {
+        var at = DateTime.UtcNow;
+        var tabs = await Tabs(c);
+        Trace(k, "browser_tabs [browser.read]", tabs.Count > 0 ? "cdp" : "uia", tabs.Count + " tabs",
+            tabs.Count > 0, (long)(DateTime.UtcNow - at).TotalMilliseconds);
+        if (tabs.Count == 0) return NoCdp;
+        return "Chrome tabs CDP se (method cdp, tab band kiye baghair):\n" + string.Join("\n",
+            tabs.Select((t, i) => $"{i + 1}. [{t.Profile}] {Cut(t.Title, 90)} | {Cut(t.Url, 110)}"));
+    }
+
+    /// <summary>Doosri tab ka data CDP se: title, address, headings,
+    /// form field naam (password value kabhi nahi) aur page text.
+    /// Tab switch ya band nahi hoti.</summary>
+    public static async Task<string> BrowserTabRead(Kernel k, string match, CancellationToken c)
+    {
+        var at = DateTime.UtcNow;
+        var tabs = await Tabs(c);
+        if (tabs.Count == 0)
+        {
+            Trace(k, "browser_tab_read [browser.read]", "uia", match, false,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return NoCdp;
+        }
+        var terms = match.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var tab = tabs.OrderByDescending(t => terms.Count(w =>
+                t.Title.Contains(w, StringComparison.OrdinalIgnoreCase)
+                || t.Url.Contains(w, StringComparison.OrdinalIgnoreCase)))
+            .FirstOrDefault(t => terms.Any(w =>
+                t.Title.Contains(w, StringComparison.OrdinalIgnoreCase)
+                || t.Url.Contains(w, StringComparison.OrdinalIgnoreCase)));
+        if (tab == null)
+            return "Is naam ki tab CDP mein nahi mili: " + match + ". Khuli tabs:\n" + string.Join("\n",
+                tabs.Select(t => "- [" + t.Profile + "] " + Cut(t.Title, 90)));
+        const string js = "JSON.stringify({title:document.title,url:location.href," +
+            "headings:[...document.querySelectorAll('h1,h2,h3')].slice(0,12).map(h=>h.innerText.trim()).filter(Boolean)," +
+            "fields:[...document.querySelectorAll('input,textarea,select')].slice(0,20).map(f=>({name:f.name||f.id||'',type:f.type||f.tagName,label:(f.labels&&f.labels[0]?f.labels[0].innerText:'')||f.placeholder||f.getAttribute('aria-label')||''}))," +
+            "text:(document.body?document.body.innerText:'').slice(0,3000)})";
+        try
+        {
+            using var ws = new ClientWebSocket();
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(c);
+            limit.CancelAfter(TimeSpan.FromSeconds(8));
+            await ws.ConnectAsync(new Uri(tab.Ws), limit.Token);
+            var req = JsonSerializer.Serialize(new
+            {
+                id = 1, method = "Runtime.evaluate",
+                @params = new { expression = js, returnByValue = true },
+            });
+            await ws.SendAsync(Encoding.UTF8.GetBytes(req), WebSocketMessageType.Text, true, limit.Token);
+            var buf = new byte[65536];
+            var sb = new StringBuilder();
+            while (true)
+            {
+                var r = await ws.ReceiveAsync(buf, limit.Token);
+                sb.Append(Encoding.UTF8.GetString(buf, 0, r.Count));
+                if (r.EndOfMessage) break;
+            }
+            using var doc = JsonDocument.Parse(sb.ToString());
+            var value = doc.RootElement.GetProperty("result").GetProperty("result")
+                .TryGetProperty("value", out var v) ? v.GetString() : null;
+            if (value is not { Length: > 0 }) throw new InvalidOperationException("CDP jawab khaali hai");
+            using var page = JsonDocument.Parse(value);
+            var root = page.RootElement;
+            var headings = root.GetProperty("headings").EnumerateArray()
+                .Select(h => h.GetString() ?? "").Where(h => h.Length > 0).ToList();
+            var fields = root.GetProperty("fields").EnumerateArray().Select(f =>
+                (f.TryGetProperty("label", out var l) ? l.GetString() : "") is { Length: > 0 } label
+                    ? label : (f.TryGetProperty("name", out var n) ? n.GetString() ?? "" : ""))
+                .Where(f => f.Length > 0).ToList();
+            Trace(k, "browser_tab_read [browser.read]", "cdp", tab.Title, true,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return $"Tab CDP se parhi, band ya switch nahi ki (method cdp, profile {tab.Profile}):\n" +
+                $"Title: {root.GetProperty("title").GetString()}\nAddress: {root.GetProperty("url").GetString()}\n" +
+                (headings.Count > 0 ? "Headings: " + string.Join(" | ", headings) + "\n" : "") +
+                (fields.Count > 0 ? "Form fields: " + string.Join(", ", fields) + "\n" : "") +
+                "Page text:\n" + (root.GetProperty("text").GetString() ?? "");
+        }
+        catch (Exception ex)
+        {
+            Trace(k, "browser_tab_read [browser.read]", "cdp", tab.Title, false,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return "CDP tab parhna fail ho gaya, wajah: " + ex.Message +
+                ". Fallback UIA hai: state_look aur screen_look se wohi tab parho, tab band mat karo.";
+        }
+    }
+
+    // ---------------- Office COM ----------------
+
+    [DllImport("oleaut32.dll", PreserveSig = true)]
+    static extern int GetActiveObject(ref Guid clsid, IntPtr reserved,
+        [MarshalAs(UnmanagedType.IUnknown)] out object? obj);
+
+    [DllImport("ole32.dll", PreserveSig = true)]
+    static extern int CLSIDFromProgID([MarshalAs(UnmanagedType.LPWStr)] string progId, out Guid clsid);
+
+    /// <summary>Chalta hua Office app COM se lo. Na chale to null,
+    /// wajah caller saaf batayega.</summary>
+    static object? ActiveApp(string progId)
+    {
+        try
+        {
+            if (CLSIDFromProgID(progId, out var clsid) != 0) return null;
+            return GetActiveObject(ref clsid, IntPtr.Zero, out var obj) == 0 ? obj : null;
+        }
+        catch (Exception) { return null; }
+    }
+
+    static bool Installed(string progId)
+    {
+        try { return Type.GetTypeFromProgID(progId) != null; }
+        catch (Exception) { return false; }
+    }
+
+    static void Release(object? o)
+    {
+        try { if (o != null && Marshal.IsComObject(o)) Marshal.FinalReleaseComObject(o); }
+        catch (Exception) { }
+    }
+
+    static string CellText(object? v) => v switch
+    {
+        null => "",
+        DateTime d => d.ToString("yyyy-MM-dd HH:mm"),
+        double n => n.ToString("0.##########", System.Globalization.CultureInfo.InvariantCulture),
+        _ => v.ToString() ?? "",
+    };
+
+    /// <summary>Excel workbook: khula hua, ya file path diya ho to
+    /// woh kholo. Office na ho to saaf wajah.</summary>
+    static (dynamic? Book, string Why) ExcelBook(string? file)
+    {
+        if (!Installed("Excel.Application"))
+            return (null, "Excel is PC par installed nahi mila (COM Excel.Application nahi hai), is liye cell nahi parh sakta.");
+        dynamic? app = ActiveApp("Excel.Application");
+        if (app == null)
+        {
+            if (file is not { Length: > 0 })
+                return (null, "Excel khula nahi hai aur file bhi nahi di. Pehle Excel mein file kholo ya file ka rasta do, phir cell parhunga.");
+            var type = Type.GetTypeFromProgID("Excel.Application");
+            if (type == null) return (null, "Excel COM nahi mila.");
+            app = Activator.CreateInstance(type);
+            if (app == null) return (null, "Excel COM shuru nahi hua.");
+            app.Visible = true;
+        }
+        try
+        {
+            if (file is { Length: > 0 })
+            {
+                var full = DostFiles.Resolve(file, false);
+                if (!File.Exists(full)) return (null, "Excel file nahi mili: " + full);
+                foreach (dynamic wb in app.Workbooks)
+                    if (string.Equals((string)wb.FullName, full, StringComparison.OrdinalIgnoreCase))
+                        return (wb, "");
+                return (app.Workbooks.Open(full), "");
+            }
+            dynamic? active = app.ActiveWorkbook;
+            return active == null
+                ? (null, "Excel khula hai lekin koi workbook khuli nahi. File kholo ya rasta do.")
+                : (active, "");
+        }
+        catch (Exception ex) { return (null, "Excel COM fail: " + ex.Message); }
+    }
+
+    static dynamic? Sheet(dynamic book, string? name)
+    {
+        if (name is { Length: > 0 })
+        {
+            foreach (dynamic ws in book.Worksheets)
+                if (string.Equals((string)ws.Name, name, StringComparison.OrdinalIgnoreCase)) return ws;
+            return null;
+        }
+        return book.ActiveSheet;
+    }
+
+    public static string ExcelRead(Kernel k, string cell, string? sheet, string? file)
+    {
+        var at = DateTime.UtcNow;
+        try
+        {
+            var (book, why) = ExcelBook(file);
+            if (book == null) return "NOT DONE. " + why;
+            var ws = Sheet(book, sheet);
+            if (ws == null) return "NOT DONE. Sheet nahi mili: " + sheet;
+            dynamic range = ws.Range(cell);
+            var value = CellText(range.Value2);
+            Trace(k, "excel_cell_read [office.read]", "com", cell, true,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return $"Excel cell {cell} ({(string)ws.Name}, method com): " +
+                (value.Length > 0 ? value : "(khaali hai)");
+        }
+        catch (Exception ex)
+        {
+            Trace(k, "excel_cell_read [office.read]", "com", cell, false,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return "NOT DONE. Excel cell parhna fail: " + ex.Message;
+        }
+    }
+
+    /// <summary>Write se pehle maujooda value, taake overwrite par
+    /// approval lage. Parhna fail ho to overwrite hi samjho.</summary>
+    public static bool ExcelOverwrites(string cell, string? sheet, string? file, string value)
+    {
+        try
+        {
+            var (book, _) = ExcelBook(file);
+            if (book == null) return false;
+            var ws = Sheet(book, sheet);
+            if (ws == null) return false;
+            var now = CellText(((dynamic)ws.Range(cell)).Value2);
+            return now.Length > 0 && !string.Equals(now, value, StringComparison.Ordinal);
+        }
+        catch (Exception) { return true; }
+    }
+
+    public static Outcome ExcelWrite(Kernel k, string cell, string value, string? sheet, string? file)
+    {
+        var at = DateTime.UtcNow;
+        try
+        {
+            var (book, why) = ExcelBook(file);
+            if (book == null) return new(false, "NOT DONE. " + why);
+            var ws = Sheet(book, sheet);
+            if (ws == null) return new(false, "NOT DONE. Sheet nahi mili: " + sheet);
+            dynamic range = ws.Range(cell);
+            range.Value2 = value;
+            var back = CellText(range.Value2);
+            double n = 0, m = 0;
+            var ok = string.Equals(back, value, StringComparison.Ordinal)
+                || (double.TryParse(value, System.Globalization.NumberStyles.Any,
+                        System.Globalization.CultureInfo.InvariantCulture, out n)
+                    && double.TryParse(back, System.Globalization.NumberStyles.Any,
+                        System.Globalization.CultureInfo.InvariantCulture, out m) && n == m);
+            Trace(k, "excel_cell_write [office.write]", "com", cell, ok,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return new(ok, ok
+                ? $"Excel cell {cell} mein likh diya: {value}. Done-check pass: wapas parha to wohi mila ({back}, method com). File save nahi ki, save chahiye to kaho approval lagega."
+                : $"Excel cell {cell} likha lekin done-check FAIL: wapas parha to '{back}' mila, '{value}' nahi. Do NOT say ho gaya.",
+                ok, new { cell, value, back, done_check = "cell wapas parh kar match", verifier = ok ? "pass" : "fail", method = "com" });
+        }
+        catch (Exception ex)
+        {
+            Trace(k, "excel_cell_write [office.write]", "com", cell, false,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return new(false, "NOT DONE. Excel cell likhna fail: " + ex.Message);
+        }
+    }
+
+    /// <summary>Word heading add. Save sirf tab jab caller approval
+    /// le kar aye (office.save), warna document unsaved rehta hai.</summary>
+    public static Outcome WordHeading(Kernel k, string heading, string? file, bool save)
+    {
+        var at = DateTime.UtcNow;
+        try
+        {
+            if (!Installed("Word.Application"))
+                return new(false, "NOT DONE. Word is PC par installed nahi mila (COM Word.Application nahi hai).");
+            dynamic? app = ActiveApp("Word.Application");
+            if (app == null)
+            {
+                if (file is not { Length: > 0 })
+                    return new(false, "NOT DONE. Word khula nahi hai aur file bhi nahi di. Pehle Word mein document kholo ya file ka rasta do.");
+                var type = Type.GetTypeFromProgID("Word.Application");
+                if (type == null) return new(false, "NOT DONE. Word COM nahi mila.");
+                app = Activator.CreateInstance(type);
+                if (app == null) return new(false, "NOT DONE. Word COM shuru nahi hua.");
+                app.Visible = true;
+            }
+            dynamic? doc = null;
+            if (file is { Length: > 0 })
+            {
+                var full = DostFiles.Resolve(file, false);
+                if (!File.Exists(full)) return new(false, "NOT DONE. Word file nahi mili: " + full);
+                foreach (dynamic d in app.Documents)
+                    if (string.Equals((string)d.FullName, full, StringComparison.OrdinalIgnoreCase)) doc = d;
+                doc ??= app.Documents.Open(full);
+            }
+            else doc = app.ActiveDocument;
+            if (doc == null) return new(false, "NOT DONE. Word khula hai lekin koi document khula nahi.");
+            dynamic para = doc.Paragraphs.Add();
+            para.Range.Text = heading;
+            try { para.Style = doc.Styles["Heading 1"]; } catch (Exception) { }
+            var text = (string)doc.Content.Text;
+            var ok = text.Contains(heading, StringComparison.Ordinal);
+            if (ok && save) doc.Save();
+            Trace(k, "word_heading_add [office.write]", "com", heading, ok,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return new(ok, ok
+                ? $"Word mein heading add ho gayi: {heading}. Done-check pass: document mein wapas parhi gayi (method com)." +
+                  (save ? " Save bhi ho gaya approval ke baad." : " Save nahi kiya, save chahiye to kaho approval lagega.")
+                : "Word heading add ki lekin done-check FAIL: document mein wapas nahi mili. Do NOT say ho gaya.",
+                ok, new { heading, saved = save && ok, done_check = "heading document mein maujood", verifier = ok ? "pass" : "fail", method = "com" });
+        }
+        catch (Exception ex)
+        {
+            Trace(k, "word_heading_add [office.write]", "com", heading, false,
+                (long)(DateTime.UtcNow - at).TotalMilliseconds);
+            return new(false, "NOT DONE. Word heading fail: " + ex.Message);
+        }
+    }
+}

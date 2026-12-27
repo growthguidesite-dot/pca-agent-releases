@@ -1493,7 +1493,45 @@ Patch-Once $convFile38 'never repeat a secret back to him.' ('never repeat a sec
 [IO.File]::WriteAllText($assistantFile38, [IO.File]::ReadAllText($assistantFile38).Replace('There is no delete tool and you must never delete anything.', 'There is no file delete tool and you must never delete files; memory_delete only forgets a remembered thing when he himself asks.'))
 [IO.File]::WriteAllText($convFile38, [IO.File]::ReadAllText($convFile38).Replace('There is no delete tool and you must never delete anything.', 'There is no file delete tool and you must never delete files; memory_delete only forgets a remembered thing when he himself asks.'))
 Write-Host 'memory baqi store lag gaya'
-Write-Host 'part7 tayyar, packaging shuru'
+
+# --- CDP / COM (Part 8, 0.9.39, aakhri part) ---
+# Sensor priority: API/COM/CDP pehle, UIA baad mein, screenshot
+# aakhir mein. Browser tabs CDP se seedha, doosri tab ka data tab
+# band kiye baghair, heading aur form field naam. CDP port na ho
+# to saaf wajah aur UIA fallback, jhoot nahi. Do Chrome profiles:
+# har profile ka DevToolsActivePort, naam Local State se, guess
+# nahi. Excel COM cell parho, likho, wapas parh kar verify.
+# Word COM heading add, save sirf approval ke baad. Office na ho
+# to saaf wajah. Parhna/search approval nahi, overwrite aur save
+# approval mangte hain wahi jahan hukm diya gaya. Trace method
+# cdp/com record hota hai. Puranay fix barkarar hain.
+Copy-Item (Join-Path $here 'awareness\DostApps.cs.txt') (Join-Path $root 'src\Itachi.Service\DostApps.cs') -Force
+Patch-Once $guardianFile 'new("files.delete", Risk.Irreversible, "delete files")' 'new("browser.read", Risk.Read, "read browser tabs"), new("office.read", Risk.Read, "read Excel or Word"), new("office.write", Risk.Reversible, "write an empty Excel cell or add a Word heading without saving"), new("office.overwrite", Risk.Irreversible, "overwrite an Excel cell that already has a value"), new("office.save", Risk.Irreversible, "save a Word or Excel file"), new("files.delete", Risk.Irreversible, "delete files")' 'cdp com capabilities'
+$appsTools = @'
+new("browser_tabs", "List open Chrome tabs straight from the browser with CDP, with the Chrome profile name for each tab, without switching or closing any tab. Call this before browser work when he asks kaunsi tabs khuli hain, doosri tab mein kya hai, or which profile is open. He has about two Chrome profiles: report the profile name shown, never guess. If Chrome has no DevTools port open this returns a clear reason and the UIA fallback; then use windows_list, state_look and screen_look instead and say CDP was not available. Reading only, no approval.", Obj(new { }), async (e, c) => { run.Private = true; return await DostApps.BrowserTabs(k, c); }),
+new("browser_tab_read", "Read one open Chrome tab from inside with CDP by matching words in its title or address: title, address, headings, form field names and page text, without switching to it or closing it. Use for doosri tab se data lao, is page ki heading parho, form mein kya kya hai. Form password values are never read. If CDP is not available this returns a clear reason; then fall back to UIA with state_look and screen_look and say so. Reading only, no approval.", Obj(new { match = S("words from the tab title or address, e.g. youtube or gmail") }, "match"), async (e, c) => { run.Private = true; return await DostApps.BrowserTabRead(k, Need(e, "match"), c); }),
+new("excel_cell_read", "Read one Excel cell straight from Excel with COM, for example A1, optionally a sheet name and file path. If Excel or the file is not open and no file is given, it says so plainly. Reading only, no approval. Use this before screen reading for Excel: COM first, UIA later, screenshot last.", Obj(new { cell = S("cell address, e.g. A1 or B12"), sheet = S("sheet name, empty for the active sheet"), file = S("Excel file path, empty for the open workbook") }, "cell"), (e, _) => { run.Private = true; return Task.FromResult(DostApps.ExcelRead(k, Need(e, "cell"), e.Str("sheet"), e.Str("file"))); }),
+new("excel_cell_write", "Write a value into one Excel cell with COM and verify by reading it back: done-check pass only when the same value comes back. Writing an empty cell needs no approval. If the cell already has a different value that is an overwrite and always waits for the owner approval card first. The file is not saved by this tool; saving needs his approval. If Excel is not installed or not open, it says so plainly.", Obj(new { cell = S("cell address, e.g. B1"), value = S("value to write"), sheet = S("sheet name, empty for the active sheet"), file = S("Excel file path, empty for the open workbook") }, "cell", "value"), (e, c) =>
+{
+    var cell = Need(e, "cell"); var value = Need(e, "value");
+    var over = DostApps.ExcelOverwrites(cell, e.Str("sheet"), e.Str("file"), value);
+    return Act(over ? "office.overwrite" : run.Tainted ? "files.write" : "office.write", new { cell, value, expect = "cell wapas parh kar match" }, (over ? "Overwrite Excel cell " : "Write Excel cell ") + cell + " = " + value, _ => Task.FromResult(DostApps.ExcelWrite(k, cell, value, e.Str("sheet"), e.Str("file"))), c);
+}),
+new("word_heading_add", "Add a Heading 1 heading at the end of the open Word document with COM, optionally a file path, and verify the heading is in the document. Adding without saving needs no approval. Saving the file always waits for the owner approval card first, so set save true only when he asked to save. If Word is not installed or not open, it says so plainly.", Obj(new { heading = S("heading text"), file = S("Word file path, empty for the open document"), save = new { type = "boolean", description = "save after adding, needs approval" } }, "heading"), (e, c) =>
+{
+    var heading = Need(e, "heading");
+    var save = e.TryGetProperty("save", out var sv) && sv.ValueKind == System.Text.Json.JsonValueKind.True;
+    return Act(save ? "office.save" : run.Tainted ? "files.write" : "office.write", new { heading, save, expect = "heading document mein maujood" }, (save ? "Add Word heading and save: " : "Add Word heading: ") + heading, _ => Task.FromResult(DostApps.WordHeading(k, heading, e.Str("file"), save)), c);
+}),
+'@
+Patch-Once $toolsFile 'new("file_open",' ($appsTools.TrimEnd() + "`n            new(`"file_open`",") 'cdp com tools'
+Patch-Once $toolsFile '"file_find" => "Looking for the file"' '"file_find" => "Looking for the file", "browser_tabs" => "Checking Chrome tabs", "browser_tab_read" => "Reading that tab", "excel_cell_read" => "Reading the Excel cell", "excel_cell_write" => "Writing the Excel cell", "word_heading_add" => "Adding the heading"' 'cdp com doing labels'
+$appsPersonaOld = 'Done-check: every press must carry expect'
+$appsPersonaNew = 'Browser and Office sensors: API, COM and CDP first, UIA after, screenshot last. For Chrome tabs use browser_tabs first and browser_tab_read for another tab data, headings or form fields, without switching or closing tabs; report the Chrome profile name shown and never guess which of his two profiles it is. If a tool says CDP nahi mila, say that plainly and fall back to windows_list, state_look and screen_look; never claim you read a tab you did not. For Excel use excel_cell_read and excel_cell_write, verified by reading the cell back; overwriting a filled cell and saving a file always wait for his approval card. For Word use word_heading_add; save only when he asks and approval comes. If Office is not installed or not open, say the exact reason the tool gave. Reading and searching never need approval. Done-check: every press must carry expect'
+Patch-Once $assistantFile $appsPersonaOld $appsPersonaNew 'cdp com persona chat'
+Patch-Once $convFile $appsPersonaOld $appsPersonaNew 'cdp com persona voice'
+Write-Host 'cdp com lag gaya'
+Write-Host 'part8 tayyar, packaging shuru'
 
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
