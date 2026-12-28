@@ -345,7 +345,7 @@ public static class DostStores
     {
         var terms = Terms(DostMemory.Expand(text ?? ""));
         if (terms.Length == 0) return "";
-        var hit = Milestones(k, text).FirstOrDefault(x =>
+        var hit = Milestones(k, text ?? "").FirstOrDefault(x =>
             x.Surfaced == 0 || (k.Clock.Now - DateTimeOffset.FromUnixTimeMilliseconds(x.Surfaced)).TotalDays >= 30);
         return hit.Id == null ? "" : " Relevant milestone (sirf waqai relevant ho to yaad dilao, phir milestone_surfaced chalao): "
             + hit.Kind + " " + hit.At.LocalDateTime.ToString("d MMM") + ": " + Cut(hit.Text, 160) + ".";
