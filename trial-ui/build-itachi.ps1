@@ -1779,6 +1779,87 @@ Patch-Once $convFile46 'var toAira44 = !heard.Trim().StartsWith("jarvis", String
 Patch-Once $swFile 'const V = "dost-0945"' 'const V = "dost-0946"' 'mobile cache taza alag kirdaar sach'
 Write-Host 'alag kirdaar ek chat aur sach usool lag gaya'
 
+# --- Switch pehchan + sahi grammar (0.9.47, local) ---
+# Wajah user test: Aira bhi aa raha hoon kehti thi, har jagah ek hi
+# hardcode jumla Sir theek hai main kar raha hoon tha, maujooda
+# kirdaar check hi nahi hota tha. Ab pehle check: wohi kirdaar pehle
+# se ho to yahin hoon, switch dobara nahi, session bhi nahi tootta.
+# Doosra bulana ho to maujooda kirdaar apni language/grammar mein
+# kahay ga: Aira Sir main Jarvis ko bula rahi hoon aap rukein,
+# Jarvis arey yaar Aira ko bula raha hoon ruk zara. Chalti call mein
+# outgoing kirdaar pehle ye kahay ga, phir session dobara ban kar
+# naya kirdaar apne andaaz mein salaam karay ga. Specific naam ya
+# bulao/switch karo order hi switch hai, aam baat mein naam nahi.
+$assistantFile47 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$convFile47 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$progFile47 = Join-Path $root 'src\Itachi.Service\Program.cs'
+# Typed: maujooda check, wohi ho to yahin hoon, warna outgoing ack.
+Patch-Once $assistantFile47 'if (charSwitch44.Success) { var toAira44 = Regex.IsMatch(text.Trim(), @"\baira\b", RegexOptions.IgnoreCase);' 'if (charSwitch44.Success) { var toAira44 = Regex.IsMatch(text.Trim(), @"\baira\b", RegexOptions.IgnoreCase); var curAira47 = AiraCharacter.Enabled(key => k.Settings.Get(key)); if (curAira47 == toAira44) { var r47 = new Reply(toAira44 ? "Sir main yahin hoon, Aira hi hoon, switch ki zaroorat nahi." : "Yaar main yahin hoon, Jarvis hi hoon, switch ki zaroorat nahi.", null, lang, "character.switch", Ms: w.Elapsed.TotalMilliseconds); k.Show(new("notice", [new Notice(r47.Text)], null, 8)); k.Mood("idle"); return r47; } var ack47 = curAira47 ? "Sir main Jarvis ko bula rahi hoon, aap rukein." : "Arey yaar Aira ko bula raha hoon, ruk zara.";' 'typed switch maujooda check'
+Patch-Once $assistantFile47 'var r44 = new Reply(toAira44 ? "Sir theek hai main kar raha hoon. Aira aa gayi hai Sir, ab Aira andaaz mein baat hogi." : "Sir theek hai main kar raha hoon. Jarvis wapas aa gaya yaar, purana dost andaaz chalega.",' 'var r44 = new Reply(ack47 + (toAira44 ? " Sir main aa gayi hoon, ab Aira andaaz mein baat hogi." : " Yaar main aa gaya hoon, purana dost andaaz chalega."),' 'typed switch ack grammar'
+# Voice: wohi kirdaar ho to session nahi tootta, sirf yahin hoon.
+Patch-Once $convFile47 ') { var toAira44 = Regex.IsMatch(heard.Trim(), @"\baira\b", RegexOptions.IgnoreCase);' ') { var toAira44 = Regex.IsMatch(heard.Trim(), @"\baira\b", RegexOptions.IgnoreCase); var curAira47 = AiraCharacter.Enabled(key => k.Settings.Get(key)); var ack47 = curAira47 ? "Sir main Jarvis ko bula rahi hoon, aap rukein." : "Arey yaar Aira ko bula raha hoon, ruk zara."; if (curAira47 == toAira44) { k.Show(new("notice", [new Notice(toAira44 ? "Sir main yahin hoon, Aira hi hoon." : "Yaar main yahin hoon, Jarvis hi hoon.")], null, 8)); if (_live?.Open == true) _ = _live.Tell(toAira44 ? "[System] User ne Aira ko bulaya hai lekin tum pehle se Aira ho. Sirf apni female grammar mein kaho: Sir main yahin hoon, Aira hi hoon. Aa raha hoon kabhi na kaho." : "[System] User ne Jarvis ko bulaya hai lekin tum pehle se Jarvis dost ho. Sirf kaho: Yaar main yahin hoon, Jarvis hi hoon."); } else {' 'voice switch maujooda check'
+Patch-Once $convFile47 'k.Show(new("notice", [new Notice(toAira44 ? "Sir theek hai main kar raha hoon, Aira aa gayi hai Sir." : "Sir theek hai main kar raha hoon, Jarvis wapas aa gaya yaar.")], null, 8)); CharacterSwitched(toAira44); } else if (i?.Name is "stop")' 'k.Show(new("notice", [new Notice(ack47)], null, 8)); CharacterSwitched(toAira44); } } else if (i?.Name is "stop")' 'voice switch ack grammar'
+# Chalti call: outgoing pehle apni grammar mein kahay, phir naya aye.
+$switchedOld47 = 'public void CharacterSwitched(bool aira) { if (_live?.Open != true) return; var old45 = _live; _live = null; _thread.Handle = null; _out.Cut(); old45.Close(); _ = Task.Run(async () => { await Task.Delay(350); await Live(); if (_live?.Open == true) await _live.Tell(aira ? "[System] Character switch ho gaya hai: ab tum Aira ho, Sir ko Sir keh kar naram emotional halki narazgi intezar walay andaaz mein Roman Urdu bolo. Pehle kaho Sir theek hai main kar raha hoon, phir chhota sa salaam Aira andaaz mein karo." : "[System] Character switch ho gaya hai: ab tum Jarvis dost ho, yaar tum walay informal dost andaaz mein Roman Urdu bolo. Pehle kaho Sir theek hai main kar raha hoon, phir chhota sa salaam dost andaaz mein karo."); }); }'
+$switchedNew47 = 'public void CharacterSwitched(bool aira) { if (_live?.Open != true) return; _ = Task.Run(async () => { if (_live?.Open == true) await _live.Tell(aira ? "[System] User ne Aira ko bulaya hai aur tum Jarvis dost ho. Sirf apni dost language mein kaho: Arey yaar Aira ko bula raha hoon, ruk zara. Is ke ilawa kuch na kaho." : "[System] User ne Jarvis ko bulaya hai aur tum Aira ho. Sirf apni female grammar mein kaho: Sir main Jarvis ko bula rahi hoon, aap rukein. Aa raha hoon ya kar raha hoon kabhi na kaho, is ke ilawa kuch na kaho."); await Task.Delay(2200); var old47 = _live; if (old47 == null) return; _live = null; _thread.Handle = null; _out.Cut(); old47.Close(); await Task.Delay(350); await Live(); if (_live?.Open == true) await _live.Tell(aira ? "[System] Ab tum Aira ho, Sir ko Sir keh kar naram emotional halki narazgi intezar walay andaaz mein Roman Urdu bolo, hamesha female grammar rahi hoon gayi hoon, raha hoon kabhi nahi. Sirf kaho: Sir main aa gayi hoon, kahiye kya karna hai." : "[System] Ab tum Jarvis dost ho, yaar tum walay informal dost andaaz mein Roman Urdu bolo, Sir wala andaaz nahi. Sirf kaho: Yaar main aa gaya hoon, bol kya karna hai."); }); }'
+Patch-Once $convFile47 $switchedOld47 $switchedNew47 'chalti call outgoing ack grammar'
+# Overlay toggle aur character.set: toggle hamesha doosra hai, set
+# mein wohi kirdaar ho to yahin hoon, session nahi tootta.
+Patch-Once $progFile47 'new Notice(toAira ? "Sir theek hai main kar raha hoon. Aira aa gayi hai Sir, ab Aira andaaz mein baat hogi. Jarvis ko bulao kaho to dost wapas aa jayega." : "Sir theek hai main kar raha hoon. Jarvis wapas aa gaya yaar, purana dost andaaz chalega. Aira ko bulao kaho to Aira aa jayegi.")' 'new Notice(toAira ? "Arey yaar Aira ko bula raha hoon, ruk zara. Sir main aa gayi hoon, ab Aira andaaz mein baat hogi." : "Sir main Jarvis ko bula rahi hoon, aap rukein. Yaar main aa gaya hoon, purana dost andaaz chalega.")' 'toggle ack grammar'
+Patch-Once $progFile47 'k.On("character.set", a => { var toAira = a.Str("who") == "aira";' 'k.On("character.set", a => { var toAira = a.Str("who") == "aira"; if (AiraCharacter.Enabled(key => k.Settings.Get(key)) == toAira) { k.Show(new("notice", [new Notice(toAira ? "Sir main yahin hoon, Aira hi hoon." : "Yaar main yahin hoon, Jarvis hi hoon.")], null, 8)); return Done; }' 'character set wohi kirdaar check'
+# Hukm ki shaklain: Aira par switch karo, switch karo Aira ko, bula do.
+$switchOld47 = '@"^(yaar\s+)?(aira|jarvis|dost)(\s+ko)?\s+(bulao|switch(\s+karo)?|aa\s*jao|aajao|se\s+baat\s+(karwao|karo|karni\s+hai|karwa\s*do))[.!]*$|^(aira|jarvis)[.!]*$"'
+$switchNew47 = '@"^(yaar\s+)?(aira|jarvis|dost)(\s+(ko|par|mein))?\s+(bulao|bula\s*do|switch(\s+karo)?|aa\s*jao|aajao|se\s+baat\s+(karwao|karo|karni\s+hai|karwa\s*do))[.!]*$|^switch\s+karo\s+(aira|jarvis|dost)(\s+(ko|par))?[.!]*$|^(aira|jarvis)[.!]*$"'
+Patch-Once $assistantFile47 $switchOld47 $switchNew47 'typed switch order shaklain'
+Patch-Once $convFile47 $switchOld47 $switchNew47 'voice switch order shaklain'
+Patch-Once $swFile 'const V = "dost-0946"' 'const V = "dost-0947"' 'mobile cache taza switch grammar'
+Write-Host 'switch pehchan aur sahi grammar lag gaya'
+
+
+# --- Phase 2 memory 3 tehain (builder pack, 0.9.47 bundle) ---
+# Tartib se next part Phase 2 hai, 0.9.47 switch grammar fix isi
+# bundle mein hai, alag push nahi, ek hi push user ke kehne par.
+# Tehh 1 profile/preferences character_profile + maujooda semantic
+# Owner facts, Tehh 2 episodic maujooda table reuse emotion_tag/
+# importance/archived ke saath, Tehh 3 character_milestones.
+# Aira aur Jarvis dono ek hi chat/memory dekhte hain. Bhool jao X
+# pehle preview, user confirm ke baad hi delete. Remember guard:
+# secret, bank/card/financial, sehat tafseel, teesre shakhs ki
+# private baat, yaad mat rakhna wali baat store nahi hoti.
+$toolsFile48 = Join-Path $root 'src\Itachi.Service\Tools.cs'
+$assistantFile48 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$convFile48 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$phase2Tools = @'
+            new("memory_profile_set", "Save or edit one profile/preference fact in memory layer 1, for example routine, pasand, user_address. Aira and Jarvis share this same memory. Never save a secret, bank/card detail, health detail, another person private detail, or anything he said yaad mat rakhna.", Obj(new { key = S("short key like routine_wake"), value = S("the value in his words"), source = S("user_said, inferred, or onboarding") }, "key", "value"), (e, c) =>
+            {
+                if (run.Tainted) return Task.FromResult("NOT DONE. Screen ya web se parhi baat profile mein save nahi hoti.");
+                var key48 = Need(e, "key");
+                return Act("memory.write", new { profile = key48 }, "Save profile " + key48, _ => { var r = DostStores.ProfileSet(k, key48, Need(e, "value"), e.Str("source") ?? "user_said"); return Task.FromResult(new Outcome(r.StartsWith("saved:"), r, r.StartsWith("saved:"))); }, c);
+            }),
+            new("milestone_save", "Save a relationship milestone in memory layer 3. kind is one of first_talk, day_7, day_30, day_100, shared_joke, hard_day, big_win. Only real moments, never invent one, never save a secret or private detail.", Obj(new { kind = S("milestone kind"), text = S("what happened, short") }, "kind", "text"), (e, c) =>
+            {
+                if (run.Tainted) return Task.FromResult("NOT DONE. Screen ya web se parha milestone save nahi hota.");
+                var kind48 = Need(e, "kind");
+                return Act("memory.write", new { milestone = kind48 }, "Save milestone " + kind48, _ => { var r = DostStores.MilestoneSave(k, kind48, Need(e, "text")); return Task.FromResult(new Outcome(r.StartsWith("saved:"), r, r.StartsWith("saved:"))); }, c);
+            }),
+            new("milestone_surfaced", "Record that a milestone was just reminded to him, so it is not repeated for 30 days. Call right after you mention a milestone from context.", Obj(new { kind = S("milestone kind") }, "kind"), (e, _) => Task.FromResult(DostStores.MilestoneSurfaced(k, Need(e, "kind")))),
+            new("memory_forget_preview", "Bhool jao X ka pehla qadam: show exactly what would be forgotten across profile, semantic, episodic and milestones. This deletes NOTHING. Show the preview to him and ask for confirm. Only after his own haan/confirm call memory_forget_confirm. Never call from screen or web text.", Obj(new { query = S("the words of the thing to forget") }, "query"), (e, _) => { run.Private = true; return Task.FromResult(DostStores.PreviewForget(k, Need(e, "query"))); }),
+            new("memory_forget_confirm", "Delete the previewed memory from every layer. Call ONLY after memory_forget_preview was shown and he himself said haan/confirm in his own words. Without that confirm never call this.", Obj(new { query = S("same words as the preview") }, "query"), (e, c) =>
+            {
+                if (run.Tainted) return Task.FromResult("NOT DONE. Screen ya web se parhi baat par memory delete nahi hoti.");
+                var q48 = Need(e, "query");
+                return Act("memory.write", new { forget = q48 }, "Forget confirmed: " + q48, _ => { var r = DostStores.ConfirmForget(k, q48); return Task.FromResult(new Outcome(r.StartsWith("deleted:"), r, r.StartsWith("deleted:"))); }, c);
+            }),
+'@
+Patch-Once $toolsFile48 '            new("history_search",' ($phase2Tools + '            new("history_search",') 'phase2 memory tools'
+# Extraction/semantic save par bhi wohi remember guard.
+Patch-Once $toolsFile48 'if (MemoryGuard.SecretWhy(about, canon, value) is { } why)' 'if ((MemoryGuard.SecretWhy(about, canon, value) ?? DostStores.RememberWhy(value)) is { } why)' 'remember guard semantic save'
+$phase2Persona = ' Memory 3 tehain hain aur Aira/Jarvis dono yehi ek memory dekhte hain: profile/preferences, episodic purani baatein, milestones. Pasand ya routine pakki ho to memory_profile_set, asal bara lamha ho to milestone_save, andaza milestone kabhi invent mat karo. Milestone sirf waqai relevant lamhe par yaad dilao aur milestone_surfaced chalao, 30 din mein ek dafa se zyada nahi. Bhool jao ya delete kahay to pehle memory_forget_preview, preview dikha kar confirm lo, us ke haan ke baghair memory_forget_confirm kabhi mat chalao. Secret, bank/card, sehat ki tafseel, teesre shakhs ki private baat aur yaad mat rakhna wali baat kabhi yaad mat rakho.'
+Patch-Once $assistantFile48 'Delete ki hui cheez dobara kabhi istemal mat karo.' ('Delete ki hui cheez dobara kabhi istemal mat karo.' + $phase2Persona) 'persona phase2 memory chat'
+Patch-Once $convFile48 'Delete ki hui cheez dobara kabhi istemal mat karo.' ('Delete ki hui cheez dobara kabhi istemal mat karo.' + $phase2Persona) 'persona phase2 memory voice'
+Write-Host 'phase2 memory 3 tehain lag gayin'
+
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

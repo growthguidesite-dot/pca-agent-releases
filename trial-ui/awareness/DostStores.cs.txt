@@ -41,6 +41,12 @@ public static class DostStores
             k.Db.Exec("CREATE TABLE IF NOT EXISTS episodic(id TEXT PRIMARY KEY, at INTEGER NOT NULL, day TEXT NOT NULL, summary TEXT NOT NULL, norm TEXT NOT NULL, source TEXT NOT NULL)");
             k.Db.Exec("CREATE INDEX IF NOT EXISTS ix_episodic_at ON episodic(at)");
             k.Db.Exec("CREATE TABLE IF NOT EXISTS playbooks(name TEXT PRIMARY KEY, title TEXT NOT NULL, precondition TEXT NOT NULL, steps TEXT NOT NULL, verifier TEXT NOT NULL, runs INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, last_result TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL)");
+            // Phase 2 (builder pack section 5): profile aur milestones
+            // nayi tehain, episodic maujooda table hi reuse hai.
+            k.Db.Exec("CREATE TABLE IF NOT EXISTS character_profile(key TEXT PRIMARY KEY, value TEXT NOT NULL, source TEXT NOT NULL, confidence REAL NOT NULL, updated_at INTEGER NOT NULL)");
+            k.Db.Exec("CREATE TABLE IF NOT EXISTS character_milestones(id TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, norm TEXT NOT NULL, happened_at INTEGER NOT NULL, surfaced_at INTEGER NOT NULL DEFAULT 0)");
+            foreach (var col in new[] { "emotion_tag TEXT NOT NULL DEFAULT 'neutral'", "importance INTEGER NOT NULL DEFAULT 2", "archived INTEGER NOT NULL DEFAULT 0" })
+                try { k.Db.Exec("ALTER TABLE episodic ADD COLUMN " + col); } catch (Exception) { /* column pehle se hai */ }
             _ready = true;
         }
     }
@@ -103,7 +109,7 @@ public static class DostStores
         {
             var owner = (ownerText ?? "").Trim();
             if (owner.Length < 25) return;
-            if (MemoryGuard.SecretWhy("Owner", "note", owner) != null) return;
+            if (RememberWhy(owner) != null) return;
             Ensure(k);
             var summary = Cut(DostTrace.Redact(owner), 240);
             var norm = Norm(summary);
@@ -111,8 +117,11 @@ public static class DostStores
             var dup = k.Db.Query("SELECT id FROM episodic WHERE day=$day AND norm=$norm",
                 new { day, norm }, r => r.Str("id"));
             if (dup.Count > 0) return;
-            k.Db.Exec("INSERT INTO episodic(id,at,day,summary,norm,source) VALUES($id,$at,$day,$summary,$norm,$source)",
-                new { id = Ids.New("epi"), at = k.Clock.Now, day, summary, norm = Cut(norm, 240), source = Cut(via, 30) });
+            k.Db.Exec("INSERT INTO episodic(id,at,day,summary,norm,source,emotion_tag,importance,archived) VALUES($id,$at,$day,$summary,$norm,$source,$tag,$imp,0)",
+                new { id = Ids.New("epi"), at = k.Clock.Now, day, summary, norm = Cut(norm, 240), source = Cut(via, 30), tag = EmotionTag(owner), imp = Importance(owner) });
+            // 90 din purani, importance 2 ya kam: archive, delete nahi.
+            k.Db.Exec("UPDATE episodic SET archived=1 WHERE archived=0 AND importance<=2 AND at<$old",
+                new { old = k.Clock.Now.AddDays(-90) });
             k.Db.Exec("DELETE FROM episodic WHERE id IN (SELECT id FROM episodic ORDER BY at DESC LIMIT -1 OFFSET 500)");
         }
         catch (Exception) { /* episodic fail ho to asal kaam na rukay */ }
@@ -121,12 +130,15 @@ public static class DostStores
     static List<(DateTimeOffset At, string Summary, string Source)> Episodes(Kernel k, string query, int limit)
     {
         Ensure(k);
-        var rows = k.Db.Query("SELECT at,summary,source FROM episodic ORDER BY at DESC LIMIT 300", null,
-            r => (At: r.Time("at"), Summary: r.Str("summary"), Source: r.Str("source")));
+        var rows = k.Db.Query("SELECT at,summary,source,emotion_tag,importance FROM episodic WHERE archived=0 ORDER BY at DESC LIMIT 300", null,
+            r => (At: r.Time("at"), Summary: r.Str("summary"), Source: r.Str("source"), Tag: r.Str("emotion_tag"), Imp: (int)r.Int("importance")));
         var terms = Terms(DostMemory.Expand(query));
-        if (terms.Length == 0) return rows.Take(limit).ToList();
-        return rows.Select(x => (x, S: Score(x.Summary, terms))).Where(x => x.S > 0)
-            .OrderByDescending(x => x.S).ThenByDescending(x => x.x.At).Take(limit).Select(x => x.x).ToList();
+        double Rank((DateTimeOffset At, string Summary, string Source, string Tag, int Imp) x) =>
+            Score(x.Summary, terms) * 10 + x.Imp * 2 - Math.Min(30, (k.Clock.Now - x.At).TotalDays) / 10.0;
+        var picked = terms.Length == 0
+            ? rows.OrderByDescending(Rank).Take(limit)
+            : rows.Where(x => Score(x.Summary, terms) > 0).OrderByDescending(Rank).Take(limit);
+        return picked.Select(x => (x.At, x.Summary, x.Source)).ToList();
     }
 
     // ---------- playbook ----------
@@ -206,11 +218,169 @@ public static class DostStores
             : "refused: playbook natija record verify nahi hua";
     }
 
+
+    // ---------- Phase 2: memory 3 tehain (builder pack 5) ----------
+    // Tehh 1 profile/preferences (character_profile + maujooda
+    // semantic Owner facts), Tehh 2 episodic (maujooda table reuse,
+    // emotion_tag/importance/archived jod kar), Tehh 3 milestones.
+    // Aira aur Jarvis dono yehi ek memory dekhte hain, alag copy nahi.
+
+    /// <summary>Remember-candidate SafetyGate (pack 5.4): secret,
+    /// bank/card/financial tafseel, sehat ki tafseel, teesre shakhs
+    /// ki private maloomat, aur "yaad mat rakhna" wali baat kabhi
+    /// store nahi. Aam "thaka hua tha" chalega. Wajah ka code wapas,
+    /// asal baat kabhi nahi.</summary>
+    public static string? RememberWhy(string? text)
+    {
+        var t = (text ?? "").Trim();
+        if (t.Length == 0) return "empty";
+        if (MemoryGuard.SecretWhy("Owner", "note", t) is { } why) return why;
+        var low = t.ToLowerInvariant();
+        if (System.Text.RegularExpressions.Regex.IsMatch(low,
+            @"yaad mat rakh|yaad na rakh|bhool jana ye|don't remember|do not remember|forget this")) return "yaad-mat-rakhna";
+        if (System.Text.RegularExpressions.Regex.IsMatch(low,
+            @"\b(bank account|account number|iban|card number|credit card|debit card|cvv|salary|tankhwah|income|qarz|loan amount)\b")) return "financial";
+        if (System.Text.RegularExpressions.Regex.IsMatch(low,
+            @"\b(bimari|bemaari|diagnosis|diabetes|cancer|depression|anxiety disorder|blood pressure|dawai|medicine|tablet|injection|hospital|operation|surgery)\b")) return "sehat-tafseel";
+        if (System.Text.RegularExpressions.Regex.IsMatch(low,
+            @"\b(us ka|uski|unki|dost ka|bhai ka|behen ka)\s+(number|phone|address|ghar ka pata|password|email)\b")) return "teesra-shakhs-private";
+        return null;
+    }
+
+    static string EmotionTag(string t)
+    {
+        var low = t.ToLowerInvariant();
+        if (System.Text.RegularExpressions.Regex.IsMatch(low, @"khush|maza|jeet|win|success|ho gaya|great")) return "happy";
+        if (System.Text.RegularExpressions.Regex.IsMatch(low, @"udaas|dukh|sad|thak|pareshan")) return "sad";
+        if (System.Text.RegularExpressions.Regex.IsMatch(low, @"fakhar|proud|kamyaab|achievement")) return "proud";
+        if (System.Text.RegularExpressions.Regex.IsMatch(low, @"stress|tension|gussa|mushkil|fail")) return "stressed";
+        return "neutral";
+    }
+
+    static int Importance(string t)
+    {
+        var low = t.ToLowerInvariant();
+        if (System.Text.RegularExpressions.Regex.IsMatch(low, @"pehli baar|first|jeet|big win|client mila|launch|yaad rakhna|important")) return 5;
+        if (System.Text.RegularExpressions.Regex.IsMatch(low, @"pasand|napasand|routine|project|plan|kal|meeting")) return 3;
+        return 2;
+    }
+
+    // Tehh 1: profile set/edit. Source user_said pakka, inferred
+    // hamesha 0.8 se kam confidence.
+    public static string ProfileSet(Kernel k, string key, string value, string source)
+    {
+        key = Cut(Norm(key).Replace(' ', '_'), 60);
+        value = Cut((value ?? "").Trim(), 300);
+        if (key.Length < 2 || value.Length < 2) return "refused: profile key aur value dono chahiyein";
+        if (RememberWhy(key + " " + value) is { } why) return "refused: ye profile mein store nahi hota (" + why + ")";
+        Ensure(k);
+        var src = source is "inferred" or "onboarding" ? source : "user_said";
+        var conf = src == "inferred" ? 0.7 : 1.0;
+        k.Db.Exec("INSERT INTO character_profile(key,value,source,confidence,updated_at) VALUES($key,$value,$src,$conf,$now) ON CONFLICT(key) DO UPDATE SET value=$value, source=$src, confidence=$conf, updated_at=$now",
+            new { key, value, src, conf, now = k.Clock.Now });
+        var back = Profile(k, key);
+        return back.Any(x => x.Key == key && x.Value == value)
+            ? "saved: profile " + key + " = " + value + " (" + src + "). Aira aur Jarvis dono ko yehi dikhega."
+            : "refused: profile save verify nahi hua";
+    }
+
+    static List<(string Key, string Value, string Source, string Conf)> Profile(Kernel k, string query)
+    {
+        Ensure(k);
+        var rows = k.Db.Query("SELECT key,value,source,CAST(confidence AS TEXT) AS conf FROM character_profile ORDER BY updated_at DESC LIMIT 60", null,
+            r => (Key: r.Str("key"), Value: r.Str("value"), Source: r.Str("source"), Conf: r.Str("conf")));
+        var terms = Terms(DostMemory.Expand(query ?? ""));
+        return terms.Length == 0 ? rows : rows.Where(x => Score(x.Key + " " + x.Value, terms) > 0).ToList();
+    }
+
+    // Profile summary har prompt ke liye, 300 tokens se kam
+    // (takreeban 1200 harf ki hadd code mein).
+    static string ProfileSummary(Kernel k)
+    {
+        var parts = Profile(k, "").Take(20).Select(x => x.Key + "=" + Cut(x.Value, 80));
+        return Cut(string.Join("; ", parts), 1200);
+    }
+
+    // Tehh 3: milestones. Kind pack walay hi, first_talk ek hi dafa.
+    static readonly string[] MilestoneKinds = ["first_talk", "day_7", "day_30", "day_100", "shared_joke", "hard_day", "big_win"];
+    public static string MilestoneSave(Kernel k, string kind, string text)
+    {
+        kind = (kind ?? "").Trim().ToLowerInvariant();
+        text = Cut((text ?? "").Trim(), 300);
+        if (!MilestoneKinds.Contains(kind)) return "refused: milestone kind in mein se ho: " + string.Join(", ", MilestoneKinds);
+        if (text.Length < 4) return "refused: milestone ki baat likho";
+        if (RememberWhy(text) is { } why) return "refused: ye milestone store nahi hota (" + why + ")";
+        Ensure(k);
+        var norm = Norm(text);
+        var dup = k.Db.Query("SELECT id FROM character_milestones WHERE kind=$kind AND (norm=$norm OR $kind='first_talk')",
+            new { kind, norm }, r => r.Str("id"));
+        if (dup.Count > 0) return "saved: ye milestone pehle se hai, dobara nahi likha";
+        k.Db.Exec("INSERT INTO character_milestones(id,kind,text,norm,happened_at,surfaced_at) VALUES($id,$kind,$text,$norm,$now,0)",
+            new { id = Ids.New("mile"), kind, text, norm, now = k.Clock.Now });
+        return Milestones(k, text).Any(x => x.Kind == kind)
+            ? "saved: milestone " + kind + ": " + text
+            : "refused: milestone save verify nahi hua";
+    }
+
+    static List<(string Id, string Kind, string Text, DateTimeOffset At, long Surfaced)> Milestones(Kernel k, string query)
+    {
+        Ensure(k);
+        var rows = k.Db.Query("SELECT id,kind,text,happened_at,surfaced_at FROM character_milestones ORDER BY happened_at DESC LIMIT 60", null,
+            r => (Id: r.Str("id"), Kind: r.Str("kind"), Text: r.Str("text"), At: r.Time("happened_at"), Surfaced: r.Int("surfaced_at")));
+        var terms = Terms(DostMemory.Expand(query ?? ""));
+        return terms.Length == 0 ? rows : rows.Where(x => Score(x.Kind + " " + x.Text, terms) > 0).ToList();
+    }
+
+    // Milestone sirf relevant lamhe par, 30 din mein ek dafa.
+    // Context mein aye to persona yaad dilaye aur ye tool chalaye.
+    public static string MilestoneSurfaced(Kernel k, string kind)
+    {
+        Ensure(k);
+        var n = k.Db.Exec("UPDATE character_milestones SET surfaced_at=$now WHERE kind=$kind",
+            new { now = k.Clock.Now, kind = (kind ?? "").Trim().ToLowerInvariant() });
+        return n > 0 ? "recorded: milestone " + kind + " yaad dilaya gaya, ab 30 din dobara nahi" : "refused: aisa milestone nahi";
+    }
+
+    static string MilestoneHint(Kernel k, string text)
+    {
+        var terms = Terms(DostMemory.Expand(text ?? ""));
+        if (terms.Length == 0) return "";
+        var hit = Milestones(k, text).FirstOrDefault(x =>
+            x.Surfaced == 0 || (k.Clock.Now - DateTimeOffset.FromUnixTimeMilliseconds(x.Surfaced)).TotalDays >= 30);
+        return hit.Id == null ? "" : " Relevant milestone (sirf waqai relevant ho to yaad dilao, phir milestone_surfaced chalao): "
+            + hit.Kind + " " + hit.At.LocalDateTime.ToString("d MMM") + ": " + Cut(hit.Text, 160) + ".";
+    }
+
+    // "Bhool jao X": pehle preview, kuch delete nahi. Confirm
+    // user ke apnay alfaaz ke baad hi ConfirmForget chale.
+    public static string PreviewForget(Kernel k, string query)
+    {
+        query = (query ?? "").Trim();
+        if (query.Length < 3) return "refused: kya bhoolna hai woh lafz batao";
+        var b = new StringBuilder("Preview, abhi kuch delete NAHI hua. Ye cheezein milin:\n");
+        var prof = Profile(k, query);
+        b.Append("Profile: ").Append(prof.Count == 0 ? "kuch nahi" : string.Join("; ", prof.Select(x => x.Key + "=" + x.Value))).Append('\n');
+        var facts = k.Memory.Search(DostMemory.Expand(query), 20).ToList();
+        b.Append("Semantic: ").Append(facts.Count == 0 ? "kuch nahi" : string.Join("; ", facts.Select(x => x.Fact.Key + ": " + x.Fact.Value))).Append('\n');
+        var eps = Episodes(k, query, 10);
+        b.Append("Episodic: ").Append(eps.Count == 0 ? "kuch nahi" : string.Join("; ", eps.Select(x => x.At.LocalDateTime.ToString("d MMM") + " " + Cut(x.Summary, 100)))).Append('\n');
+        var miles = Milestones(k, query);
+        b.Append("Milestones: ").Append(miles.Count == 0 ? "kuch nahi" : string.Join("; ", miles.Select(x => x.Kind + ": " + x.Text))).Append('\n');
+        b.Append("User ko ye preview dikhao aur poochho: ye sab bhool jaon? Sirf us ke haan/confirm ke baad memory_forget_confirm chalao. Haan na aye to kuch delete mat karo.");
+        return Cut(b.ToString(), 5000);
+    }
+
+    public static string ConfirmForget(Kernel k, string query) => Delete(k, query);
+
     // ---------- dikhao aur delete ----------
     public static string Show(Kernel k, string query)
     {
         Ensure(k);
         var b = new StringBuilder();
+        b.Append("Memory 3 tehain, Aira aur Jarvis dono yehi dekhte hain.\n");
+        var prof = Profile(k, query ?? "");
+        b.Append("Tehh 1 profile/preferences: ").Append(prof.Count == 0 ? "kuch nahi" : string.Join("; ", prof.Select(x =>
+            x.Key + "=" + x.Value + " (" + x.Source + (x.Source == "inferred" ? ", andaza" : "") + ")"))).Append('\n');
         b.Append("rules.md usool: ").Append(ReadRules() is { Length: > 0 } r ? r : "koi nahi").Append('\n');
         var facts = string.IsNullOrWhiteSpace(query)
             ? k.Memory.Entities().SelectMany(e => k.Memory.About(e.Id).Select(f => (Entity: e, Fact: f)))
@@ -221,10 +391,13 @@ public static class DostStores
             "- " + x.Entity.Name + " | " + x.Fact.Key + ": " + x.Fact.Value +
             (x.Fact.Certainty == Certainty.Confirmed ? "" : " (andaza hai, pakka nahi)"))) + "\n");
         var eps = Episodes(k, query ?? "", 8);
-        b.Append("Purani guftagu ke khulasay (episodic):\n");
+        b.Append("Tehh 2 purani guftagu ke khulasay (episodic):\n");
         b.Append(eps.Count == 0 ? "- kuch nahi\n" : string.Join("\n", eps.Select(x =>
             "- " + x.At.LocalDateTime.ToString("d MMM yyyy") + ": " + x.Summary)) + "\n");
         var pbs = Playbooks(k, query ?? "", 8);
+        var miles = Milestones(k, query ?? "");
+        b.Append("Tehh 3 milestones: ").Append(miles.Count == 0 ? "kuch nahi" : string.Join("; ", miles.Select(x =>
+            x.Kind + " " + x.At.LocalDateTime.ToString("d MMM yyyy") + ": " + x.Text))).Append('\n');
         b.Append("Playbooks:\n");
         b.Append(pbs.Count == 0 ? "- kuch nahi" : string.Join("\n", pbs.Select(x =>
             "- " + x.Title + " | shart: " + x.Pre + " | verify: " + x.Verifier +
@@ -240,7 +413,11 @@ public static class DostStores
         query = (query ?? "").Trim();
         if (query.Length < 3) return "refused: kya delete karna hai, woh lafz batao";
         var terms = Terms(DostMemory.Expand(query));
-        int facts = 0, eps = 0, pbs = 0, rules = 0;
+        int facts = 0, eps = 0, pbs = 0, rules = 0, prof = 0, miles = 0;
+        foreach (var x in Profile(k, query).ToList())
+            prof += k.Db.Exec("DELETE FROM character_profile WHERE key=$key", new { key = x.Key });
+        foreach (var x in Milestones(k, query).ToList())
+            miles += k.Db.Exec("DELETE FROM character_milestones WHERE id=$id", new { id = x.Id });
         foreach (var x in k.Memory.Search(DostMemory.Expand(query), 40).ToList())
             if (Score(x.Fact.Key + " " + x.Fact.Value, terms) > 0 && k.Memory.Forget(x.Fact.Id, Origin.Owner)) facts++;
         foreach (var x in Episodes(k, query, 100).ToList())
@@ -266,7 +443,7 @@ public static class DostStores
         catch (Exception) { }
         var left = k.Memory.Search(DostMemory.Expand(query), 10)
             .Count(x => Score(x.Fact.Key + " " + x.Fact.Value, terms) > 0);
-        return "deleted: semantic " + facts + ", episodic " + eps + ", playbook " + pbs + ", rules line " + rules +
+        return "deleted: profile " + prof + ", semantic " + facts + ", episodic " + eps + ", milestones " + miles + ", playbook " + pbs + ", rules line " + rules +
             ". Verify: is lafz par baqi yaad " + left + ". Delete ki hui cheez ab istemal nahi hogi.";
     }
 
@@ -279,7 +456,10 @@ public static class DostStores
             var b = new StringBuilder();
             if (ReadRules() is { Length: > 0 } r)
                 b.Append(" Owner rules from rules.md, follow these: ").Append(Cut(r, 1200)).Append('.');
-            var eps = Episodes(k, text ?? "", 3);
+            if (ProfileSummary(k) is { Length: > 0 } ps)
+                b.Append(" Profile (Aira/Jarvis ek memory): ").Append(ps).Append('.');
+            b.Append(MilestoneHint(k, text ?? ""));
+            var eps = Episodes(k, text ?? "", 5);
             if (eps.Count > 0)
                 b.Append(" From earlier days (episodic): ").Append(string.Join("; ", eps.Select(x =>
                     x.At.LocalDateTime.ToString("d MMM") + ": " + Cut(x.Summary, 160)))).Append('.');
