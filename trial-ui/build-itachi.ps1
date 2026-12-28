@@ -1650,6 +1650,35 @@ Write-Host 'fast path aur research emotion lag gaya'
 Patch-Once $swFile 'const V = "dost-0941"' 'const V = "dost-0942"' 'mobile cache taza emotion'
 Write-Host 'emotion lehja lag gaya'
 
+
+# --- Aira female character Phase 1 (0.9.43, local) ---
+# Pack pc-agent-female-character-builder-pack.pdf ke mutabiq, user
+# faislay ghalib: naam Aira (Noor nahi), Sir andaaz (bhai nahi),
+# visual/system Itachi hi, particle avatar nahi, selectable option,
+# memory/chat ek, zyada emotional halki narazgi/intezar lekin guilt,
+# rokna, jealousy, delete-minnat, asal ehsaas ka dawa kabhi nahi.
+# Awaaz abhi pakki nahi, Kore/Aoede/Leda/Zephyr Live trial baqi hai,
+# VoiceDirector sirf lehja direction deta hai. Feature flag band ho
+# (character.enabled=false ya character.choice=dost) to PersonaBlock
+# khaali string deta hai aur purana dost bilkul waisa hi chalta hai,
+# yehi rollback hai. Module PC action khud nahi chalata, action
+# maujooda agent loop aur approval gate se hi hoga. Mic, approval,
+# verify aur Activity rang is section se nahi badaltay.
+Copy-Item (Join-Path $here 'character-aira\AiraCharacter.cs.txt') (Join-Path $root 'src\Itachi.Service\AiraCharacter.cs') -Force
+$assistantFile43 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$convFile43 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$airaPersonaOld = 'EMOTION, asal mehsoos ho'
+$airaPersonaNew = '{AiraCharacter.PersonaBlock(key => k.Settings.Get(key))}EMOTION, asal mehsoos ho'
+Patch-Once $assistantFile43 $airaPersonaOld $airaPersonaNew 'aira persona chat'
+Patch-Once $convFile43 $airaPersonaOld $airaPersonaNew 'aira persona voice'
+# Settings mein selectable option: Character dost|aira, Aira on true|false.
+$setupFile43 = Join-Path $root 'src\Itachi.Control\Setup.cs'
+$moodRow43 = 'Row("Dost mood", "Normal Dost, Mazak, Shararat, Gussa Wala Dost, ya Serious Kaam Wala.", Field("Dost mood", V("dost.mood", "Normal Dost"), Keep("dost.mood"), 220)),'
+$airaRows43 = $moodRow43 + ' Row("Character", "dost ya aira likho. Aira ke liye Character aira aur Aira on true, dono.", Field("Character", V("character.choice", "dost"), Keep("character.choice"), 160)), Row("Aira on", "true ya false. Band ho to purana dost waisa hi chalega.", Field("Aira on", V("character.enabled", "false"), Keep("character.enabled"), 160)),'
+Patch-Once $setupFile43 $moodRow43 $airaRows43 'aira settings rows'
+Patch-Once $swFile 'const V = "dost-0942"' 'const V = "dost-0943"' 'mobile cache taza aira'
+Write-Host 'aira character phase 1 lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
