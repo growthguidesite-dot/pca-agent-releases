@@ -1724,6 +1724,39 @@ Patch-Once $actsFile44 'case "activity": if (_online) _ = Send("activity.open");
 Patch-Once $swFile 'const V = "dost-0943"' 'const V = "dost-0944"' 'mobile cache taza aira toggle'
 Write-Host 'aira toggle switch lag gaya'
 
+# --- Aira awaaz switch (0.9.45, local) ---
+# Wajah user test: Aira click par kirdaar bandi ban gayi lekin awaaz
+# mard wali rahi. Switch sirf persona badalta tha, Gemini Live ki
+# awaaz hamesha voice.gemini (Charon) rehti thi, Live.cs mein Aira
+# ka koi zikr hi nahi tha. Ab Live session bante waqt Aira ho to
+# voice.aira female preset (filhal default Kore, user ne abhi
+# Kore/Aoede/Leda/Zephyr mein se choose nahi ki, Settings se badal
+# sakti hai, ye preset hai custom nahi), Jarvis ho to voice.gemini
+# dost wali awaaz wapas. Chalti call mein switch ho to purana Live
+# session band karke naya banta hai, kyunke awaaz sirf setup mein
+# tay hoti hai, Tell se awaaz nahi badalti. Resume handle saaf kar
+# diya taake purani awaaz wala session wapas na aye.
+$liveFile45 = Join-Path $root 'src\Itachi.Service\Voice\Live.cs'
+$kernelFile45 = Join-Path $root 'src\Itachi.Service\Kernel.cs'
+$convFile45 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$progFile45 = Join-Path $root 'src\Itachi.Service\Program.cs'
+$assistantFile45 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$setupFile45 = Join-Path $root 'src\Itachi.Control\Setup.cs'
+Patch-Once $liveFile45 'settings.Get("voice.gemini", "Charon")' '(AiraCharacter.Enabled(key => settings.Get(key)) ? settings.Get("voice.aira", "Kore") : settings.Get("voice.gemini", "Charon"))' 'aira live female awaaz'
+Patch-Once $kernelFile45 'void Pause() { }' 'void Pause() { } void CharacterSwitched(bool aira) { }' 'character switch voice interface'
+Patch-Once $convFile45 'public void Hush() { Pause(); _say.Cancel(); _out.Cut(); }' 'public void Hush() { Pause(); _say.Cancel(); _out.Cut(); } public void CharacterSwitched(bool aira) { if (_live?.Open != true) return; var old45 = _live; _live = null; _thread.Handle = null; _out.Cut(); old45.Close(); _ = Task.Run(async () => { await Task.Delay(350); await Live(); if (_live?.Open == true) await _live.Tell(aira ? "[System] Character switch ho gaya hai: ab tum Aira ho, Sir ko Sir keh kar naram emotional halki narazgi intezar walay andaaz mein Roman Urdu bolo. Abhi chhota sa salaam Aira andaaz mein karo." : "[System] Character switch ho gaya hai: ab tum Jarvis dost ho, yaar tum walay informal dost andaaz mein Roman Urdu bolo. Abhi chhota sa salaam dost andaaz mein karo."); }); }' 'chalti call awaaz session dobara'
+# Voice hukm: Tell ki jagah session dobara, taake awaaz asal badlay.
+$voiceTellOld45 = 'if (_live?.Open == true) _ = _live.Tell(toAira44 ? "[System] Character switch ho gaya hai: ab tum Aira ho, Sir ko Sir keh kar naram emotional halki narazgi intezar walay andaaz mein Roman Urdu bolo, yaar tum wala dost andaaz band. Abhi chhota sa salaam Aira andaaz mein karo." : "[System] Character switch ho gaya hai: ab tum Jarvis dost ho, yaar tum walay informal dost andaaz mein Roman Urdu bolo, Sir wala Aira andaaz band. Abhi chhota sa salaam dost andaaz mein karo.");'
+Patch-Once $convFile45 $voiceTellOld45 'CharacterSwitched(toAira44);' 'voice switch awaaz bhi badlay'
+# Overlay toggle / character.set / typed hukm par bhi chalti call badlay.
+Patch-Once $progFile45 'k.Pipe.Broadcast("character", new { aira = toAira }); k.Show(new("notice", [new Notice(toAira ? "Aira aa gayi hai Sir' 'k.Pipe.Broadcast("character", new { aira = toAira }); k.Voice?.CharacterSwitched(toAira); k.Show(new("notice", [new Notice(toAira ? "Aira aa gayi hai Sir' 'toggle chalti call awaaz'
+Patch-Once $progFile45 'k.Pipe.Broadcast("character", new { aira = toAira }); return Done; }); k.On("activity.open",' 'k.Pipe.Broadcast("character", new { aira = toAira }); k.Voice?.CharacterSwitched(toAira); return Done; }); k.On("activity.open",' 'character set chalti call awaaz'
+Patch-Once $assistantFile45 'k.Pipe.Broadcast("character", new { aira = toAira44 }); var r44' 'k.Pipe.Broadcast("character", new { aira = toAira44 }); k.Voice?.CharacterSwitched(toAira44); var r44' 'typed switch chalti call awaaz'
+# Settings mein Aira awaaz chunna, filhal Kore default preset.
+Patch-Once $setupFile45 'async v => { await Keep("character.choice")(v); await Keep("character.enabled")(v == "aira" ? "true" : "false"); })),' 'async v => { await Keep("character.choice")(v); await Keep("character.enabled")(v == "aira" ? "true" : "false"); })), Row("Aira awaaz", "Aira ki female preset awaaz. Filhal Kore hai, trial ke baad jo pasand aye woh chun lena. Ye preset hai, custom awaaz nahi.", Pick("Aira awaaz", [("Kore", "Kore"), ("Aoede", "Aoede"), ("Leda", "Leda"), ("Zephyr", "Zephyr")], V("voice.aira", "Kore"), Keep("voice.aira"))),' 'aira awaaz settings pick'
+Patch-Once $swFile 'const V = "dost-0944"' 'const V = "dost-0945"' 'mobile cache taza aira awaaz'
+Write-Host 'aira awaaz switch lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
