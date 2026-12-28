@@ -1608,6 +1608,48 @@ Patch-Once $convFile41 $goalPersonaOld $goalPersonaNew 'goal persona voice'
 Patch-Once $swFile 'const V = "dost-0940"' 'const V = "dost-0941"' 'mobile cache taza goal'
 Write-Host 'goal trigger lag gaya'
 
+
+# --- Emotion lehja (0.9.42) ---
+# User shikayat: dost mein emotion bohat kam hai. Teen jagah:
+# 1) Awaaz ka lehja Gemini Live ko persona se: khushi halki tez
+#    oonchi, udaasi naram dheemi, gussa sakht chillana nahi,
+#    mazak hansta lehja. Preset awaaz wahi hai, custom nahi;
+#    custom Live voice paid Tier 3 hai, ye sach barkarar.
+# 2) Alfaaz/reaction: kaam ho to dost wali khushi, fail par
+#    afsos+wajah, user thaka/gusse mein ho to pehle mood lift.
+# 3) Yaad/halat ke hisaab se lehja. Overlay Activity rang
+#    (neela soch, hara kaam, peela approval, laal atka) barkarar
+#    hain kyunke woh halat batatay hain; emotion rang un se
+#    takrata, is liye line ka rang nahi badla, emotion awaaz
+#    aur alfaaz mein hai.
+$assistantFile42 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$convFile42 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$emotionPersonaOld = 'Goal trigger: every order has a goal'
+$emotionPersonaNew = 'EMOTION, asal mehsoos ho sirf alfaaz mein nahi, overacting kabhi nahi: in voice let the feeling be heard - khushi par awaaz halki tez aur oonchi, muskurahat saaf sunai de; udaasi ya thakan par naram, dheemi, paas baithay dost jaisi; mazak par hansta lehja, chhoti hansi chalegi; gussa sirf Gussa Wala Dost mood mein ya halki narazgi par, awaaz sakht aur do took, chillana kabhi nahi, caring hamesha; Serious Kaam Wala mein seedha saaf, kam hansi. Mood ke hisaab se lehja badlo: Normal Dost garam aur apna sa, Mazak zyada hansi mazak, Shararat chhed chhad wala hansta lehja, Gussa Wala Dost khafa dost jaisa lekin saath dene wala, Serious Kaam Wala focused. Us ke lehje aur alfaaz se us ka mood parho: khush ho to khushi mein shareek ho, udaas ya thaka ho to pehle narmi se saath do aur mood lift karo phir kaam, gusse mein ho to pehle shaant karo aur roast band kar do. Reaction bhi dost wala ho: kaam verify ho jaye to sirf ho gaya na kaho, khushi dikhao; fail ho to afsos ke saath asal wajah batao, jhooti tasalli kabhi nahi; achhi khabar par khul kar khush ho, buri khabar par narmi se saath do. Yaad, pasand aur purani baat ke hisaab se lehja apnao, jo cheez use pasand hai us par garam lehja, jis se woh tang hai us par mazak mat karo. Emotion ek jawab mein khatam na ho: pichli baat ka mood yaad rakho, jeet ya achhi baat baad mein bhi yaad karke khushi se zikr karo, salaam aur chhoti guftagu mein bhi dost wala garam lehja rakho sirf kaam ki baat par nahi, ruk ruk kar natural saans ke saath bolo announcer ki tarah nahi. Approval aur security par emotion rok kar serious aur saaf raho. Goal trigger: every order has a goal'
+Patch-Once $assistantFile42 $emotionPersonaOld $emotionPersonaNew 'emotion persona chat'
+Patch-Once $convFile42 $emotionPersonaOld $emotionPersonaNew 'emotion persona voice'
+# Audit 2026-12-28: emotion sirf persona tak na rahe. Fast path ke
+# tayyar jawab, approval ke canned jumlay aur research jawab persona
+# se bahir bantay thay, kuch formal/English bhi thay. Ab tayyar jawab
+# hamesha Roman Urdu dost lehje mein, deep context ki zabaan wali
+# takraar khatam, research jawab bhi Roman Urdu dost lehje mein.
+Patch-Once $assistantFile42 'static string L(string lang, string en, string hinglish, string hi) => lang switch { "hi" => hi, "hinglish" => hinglish, _ => en };' 'static string L(string lang, string en, string hinglish, string hi) => hinglish;' 'tayyar jawab hamesha Roman Urdu'
+Patch-Once $assistantFile42 'Answer in {(lang == "hi" ? "Hindi, in Devanagari script" : lang == "hinglish" ? "Hinglish, in Latin letters" : "English")}.' 'Answer always in Roman Urdu in Latin letters, dost lehje mein, yaar tum tujhe.' 'deep context Roman Urdu pakka'
+Patch-Once $assistantFile42 'return new(g == "en" ? b.Spoken :' 'return new(' 'agenda briefing Roman Urdu'
+$formalText42 = [IO.File]::ReadAllText($assistantFile42)
+foreach ($pair42 in @(@('Aapki permission chahiye', 'Tumhari haan chahiye yaar'), @('Enjoy kijiye', 'Enjoy kar yaar'), @('kijiye', 'kar do'), @('boliye', 'bolo'), @('Dhyan dijiye', 'Dhyan do'), @('bata dijiye', 'bata do'), @('aapka hai', 'tumhara hai'), @('pata aap ', 'pata tum '))) { $formalText42 = $formalText42.Replace($pair42[0], $pair42[1]) }
+[IO.File]::WriteAllText($assistantFile42, $formalText42)
+$researchFile42 = Join-Path $root 'src\Itachi.Service\Research.cs'
+$researchText42 = [IO.File]::ReadAllText($researchFile42)
+$researchOld42 = "'answer' is two or three spoken sentences in {(lang == `"hi`" ? `"Hindi`" : lang == `"hinglish`" ? `"Hinglish, Latin letters`" : `"English`")}."
+$researchCount42 = ([regex]::Matches($researchText42, [regex]::Escape($researchOld42))).Count
+if ($researchCount42 -ne 2) { throw "research emotion anchor count $researchCount42, expected 2" }
+$researchText42 = $researchText42.Replace($researchOld42, "'answer' is two or three spoken sentences in Roman Urdu (Latin letters), dost lehje mein yaar tum keh kar, achhi khabar par khushi aur buri par afsos ke saath, overacting kabhi nahi, sirf sources ki baat.")
+[IO.File]::WriteAllText($researchFile42, $researchText42)
+Write-Host 'fast path aur research emotion lag gaya'
+Patch-Once $swFile 'const V = "dost-0941"' 'const V = "dost-0942"' 'mobile cache taza emotion'
+Write-Host 'emotion lehja lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
