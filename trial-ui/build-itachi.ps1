@@ -1860,6 +1860,58 @@ Patch-Once $convFile48 'Delete ki hui cheez dobara kabhi istemal mat karo.' ('De
 Write-Host 'phase2 memory 3 tehain lag gayin'
 
 
+
+# --- Aira teen Live preview (0.9.48 local, push Phase 4 ke saath) ---
+# Kore pehle se default hai. Aoede, Leda aur Zephyr ke Sunao button
+# Settings mein Aira awaaz ke neeche hain. Har preview asal Gemini
+# Live session hai, TTS nahi, mic khole baghair: temporary session
+# ko koi mic frame nahi jata, koi tool nahi milta, sample ke baad
+# session band aur purani character/awaaz setting waisi hi rehti
+# hai. Chalti call ho to preview nahi chalega, saaf notice ayega
+# pehle call band karo, taake chalti call kharab na ho.
+$liveFile48 = Join-Path $root 'src\Itachi.Service\Voice\Live.cs'
+$kernelFile48 = Join-Path $root 'src\Itachi.Service\Kernel.cs'
+$convFile48b = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$progFile48 = Join-Path $root 'src\Itachi.Service\Program.cs'
+$setupFile48 = Join-Path $root 'src\Itachi.Control\Setup.cs'
+Patch-Once $liveFile48 'public async Task Connect(string system, IEnumerable<Tool> tools, CancellationToken c)' 'public async Task Connect(string system, IEnumerable<Tool> tools, CancellationToken c, string? voiceOverride = null)' 'live preview voice override signature'
+Patch-Once $liveFile48 'Setup(model, system, tools, (AiraCharacter.Enabled(key => settings.Get(key)) ? settings.Get("voice.aira", "Kore") : settings.Get("voice.gemini", "Charon")), memory.For(model))' 'Setup(model, system, tools, voiceOverride ?? (AiraCharacter.Enabled(key => settings.Get(key)) ? settings.Get("voice.aira", "Kore") : settings.Get("voice.gemini", "Charon")), memory.For(model))' 'live preview voice override istemal'
+Patch-Once $kernelFile48 'void Pause() { } void CharacterSwitched(bool aira) { }' 'void Pause() { } void CharacterSwitched(bool aira) { } Task<string> PreviewVoice(string voice) => Task.FromResult("Yaar voice abhi chal nahi rahi, preview nahi ho saka.");' 'voice preview interface'
+$previewMethod48 = 'public void Hush() { Pause(); _say.Cancel(); _out.Cut(); } volatile bool _previewing; public async Task<string> PreviewVoice(string voice) { if (voice is not ("Aoede" or "Leda" or "Zephyr")) return "Yaar ye preview awaaz nahi hai, Aoede Leda ya Zephyr chuno."; if (_previewing) return "Yaar ek preview pehle se chal raha hai, us ke khatam honay ka intezar karo."; if (_live?.Open == true || _open || State is Talk.Listening or Talk.Thinking or Talk.Speaking) { var msg48 = "Yaar call chal rahi hai, pehle call band karo phir preview suno. Chalti call kharab nahi ki hai."; k.Show(new("notice", [new Notice(msg48, "warn")], null, 10)); return msg48; } if (!k.Secrets.Has("gemini")) return "Yaar Gemini key save nahi hai, pehle Settings ke AI page par key lagao phir preview suno."; _previewing = true; var last48 = ""; try { foreach (var model in new[] { k.Settings.Get("voice.model", "gemini-4-live"), k.Settings.Get("voice.model2", "gemini-live-1") }) { var done48 = new TaskCompletionSource<bool>(); var audio48 = false; using var l48 = new LiveSession(k.Secrets, k.Settings, k.Usage, model, new Continuity(), _endpoint); l48.Audio += s => { audio48 = true; _out.Play(s); }; l48.TurnDone += () => done48.TrySetResult(true); l48.Closed += e => done48.TrySetResult(false); try { await l48.Connect("Tum Aira ho, Sir ko Sir keh kar naram emotional halki narazgi intezar walay andaaz mein Roman Urdu bolti ho, hamesha female grammar rahi hoon gayi hoon. Ye sirf awaaz ka preview hai, koi tool nahi chalana, koi kaam nahi karna.", [], default, voice); await l48.Tell("[System] Sirf ye jumla apni awaaz mein bolo, is ke ilawa kuch nahi: Sir, main Aira hoon. Aap ka intezar kar rahi thi, kahiye kya karna hai."); var finished48 = await Task.WhenAny(done48.Task, Task.Delay(20000)); if (finished48 != done48.Task) return "Yaar " + voice + " preview waqt par khatam nahi hua, dobara try karo."; await _out.Drained().WaitAsync(TimeSpan.FromSeconds(10)); return audio48 ? voice + " ki asal Live awaaz sunai di hai. Pasand aye to oopar Aira awaaz mein yehi chun lo." : "Yaar " + voice + " preview mein awaaz nahi ayi, dobara try karo."; } catch (LiveClosed e) { last48 = e.Message; } catch (TimeoutException) { return "Yaar " + voice + " preview ki awaaz ruk gayi, dobara try karo."; } } return "Yaar " + voice + " preview nahi khula. Wajah: " + (last48.Length > 0 ? last48 : "key ya internet check karo"); } finally { _previewing = false; } }'
+Patch-Once $convFile48b 'public void Hush() { Pause(); _say.Cancel(); _out.Cut(); }' $previewMethod48 'aira live preview mic baghair'
+Patch-Once $progFile48 'k.On("character.toggle",' 'k.On("voice.preview", async a => new { message = k.Voice == null ? "Yaar voice abhi chal nahi rahi, preview nahi ho saka." : await k.Voice.PreviewVoice(a.Str("voice") ?? "") }); k.On("character.toggle",' 'voice preview core handler'
+$previewRows48 = 'Keep("voice.aira"))), Row("Aoede preview", "Asal Live Gemini awaaz, mic nahi khulay ga. Chalti call ho to pehle call band karni hogi.", Do("Sunao", async () => { Say?.Invoke("Aoede ki Live awaaz sunai de rahi hai."); var r = await Call("voice.preview", new { voice = "Aoede" }); Say?.Invoke(r.Str("message") ?? "Preview khatam ho gaya hai."); })), Row("Leda preview", "Asal Live Gemini awaaz, mic nahi khulay ga. Chalti call ho to pehle call band karni hogi.", Do("Sunao", async () => { Say?.Invoke("Leda ki Live awaaz sunai de rahi hai."); var r = await Call("voice.preview", new { voice = "Leda" }); Say?.Invoke(r.Str("message") ?? "Preview khatam ho gaya hai."); })), Row("Zephyr preview", "Asal Live Gemini awaaz, mic nahi khulay ga. Chalti call ho to pehle call band karni hogi.", Do("Sunao", async () => { Say?.Invoke("Zephyr ki Live awaaz sunai de rahi hai."); var r = await Call("voice.preview", new { voice = "Zephyr" }); Say?.Invoke(r.Str("message") ?? "Preview khatam ho gaya hai."); })),'
+Patch-Once $setupFile48 'Keep("voice.aira"))),' $previewRows48 'aira teen live preview sunao button'
+Patch-Once $swFile 'const V = "dost-0947"' 'const V = "dost-0948"' 'mobile cache taza aira preview'
+Write-Host 'aira teen live preview lag gaya, push phase 4 ke saath'
+
+
+# --- Phase 4 proactive + hadood + onboarding (0.9.48 bundle) ---
+# Teen Live preview isi bundle mein hain, ek hi push user ke kehne par.
+# Proactive sirf notice: din max 3, quiet 23-07, 2 ghante waqfa,
+# meeting/call/fullscreen/recording/game mein khamoshi, jawab na
+# mile to us din peeche nahi, PC action trigger nahi, mic khud nahi
+# khulta, camera/screen khud nahi parhta. Onboarding naam Aira Sir
+# pakka, teen sawal, hadood, pehla milestone. Distress kirdaar se
+# bahir, crisis number andazay se nahi. Camera/screen default band,
+# Settings switch + saaf nishan, ek click band.
+Copy-Item (Join-Path $here 'character-aira\AiraPhase4.cs.txt') (Join-Path $root 'src\Itachi.Service\AiraPhase4.cs') -Force
+$assistantFile49 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$progFile49 = Join-Path $root 'src\Itachi.Service\Program.cs'
+$setupFile49 = Join-Path $root 'src\Itachi.Control\Setup.cs'
+# Typed/phone: distress, onboarding, proactive band/chalu pehle.
+$phase4Ask = 'AiraPhase4.OwnerSpoke(k); var phase4Reply = AiraPhase4.DistressReply(text) ?? AiraPhase4.ProactiveCommand(k, text) ?? AiraPhase4.Onboarding(k, text); if (phase4Reply != null) { var r49 = new Reply(phase4Reply, null, lang, "character.phase4", Ms: w.Elapsed.TotalMilliseconds); k.Show(new("notice", [new Notice(r49.Text)], null, 14)); k.Mood("idle"); return r49; } var charSwitch44 ='
+Patch-Once $assistantFile49 'var charSwitch44 =' $phase4Ask 'phase4 typed distress onboarding proactive'
+# Proactive loop har 5 minute, sirf notice.
+Patch-Once $progFile49 '_ = Every(TimeSpan.FromSeconds(45), Think, all.Token);' '_ = Every(TimeSpan.FromMinutes(5), () => AiraPhase4.Tick(k), all.Token); _ = Every(TimeSpan.FromSeconds(45), Think, all.Token);' 'phase4 proactive loop'
+# Onboarding Settings se shuru.
+Patch-Once $progFile49 'k.On("voice.preview",' 'k.On("character.onboarding.start", _ => { k.Settings.Set("character.onboarding.step", "1", Origin.Owner); var msg49 = "Sir, main Aira hoon, ek AI character, insaan nahi. Teen halke sawal hain. Pehla: aap ka aam din kaisa hota hai, subah kab uthte hain aur kaam kab shuru hota hai? Jawab chat mein likhein, skip kehna ho to skip likhein."; k.Show(new("notice", [new Notice(msg49)], null, 20)); return Task.FromResult<object?>(new { message = msg49 }); }); k.On("voice.preview",' 'phase4 onboarding settings handler'
+# Settings rows: proactive, camera, screen, onboarding.
+$phase4Rows = 'Row("Zephyr preview", "Asal Live Gemini awaaz, mic nahi khulay ga. Chalti call ho to pehle call band karni hogi.", Do("Sunao", async () => { Say?.Invoke("Zephyr ki Live awaaz sunai de rahi hai."); var r = await Call("voice.preview", new { voice = "Zephyr" }); Say?.Invoke(r.Str("message") ?? "Preview khatam ho gaya hai."); })), Row("Aira proactive", "Din mein zyada se zyada teen dafa khud pehle bolna, raat 11 se subah 7 khamoshi, meeting call fullscreen mein kabhi nahi. Band karna ho to ye switch band karo ya proactive band karo kaho.", Switch("Aira proactive", V("character.proactive", "true") == "true", Keep("character.proactive"))), Row("Camera ijazat", "Default BAND. On karne par bhi camera khud nahi khulta, asal istemal alag approval se hoga. On ho to saaf nishan ayega, band karna ek click hai.", Switch("Camera ijazat", On("character.camera"), Keep("character.camera"))), Row("Screen awareness ijazat", "Default BAND. Proactive screen khud nahi parhta. On ho to saaf nishan ayega, band karna ek click hai.", Switch("Screen awareness ijazat", On("character.screen_awareness"), Keep("character.screen_awareness"))), Row("Aira onboarding", "Naam Aira aur Sir pakka hai. Teen halke sawal, hadood aur pehla milestone. Jawab chat mein dena hoga.", Do("Shuru karo", async () => { var r = await Call("character.onboarding.start"); Say?.Invoke(r.Str("message") ?? "Onboarding shuru ho gaya hai."); })),'
+$zephyrOld = 'Row("Zephyr preview", "Asal Live Gemini awaaz, mic nahi khulay ga. Chalti call ho to pehle call band karni hogi.", Do("Sunao", async () => { Say?.Invoke("Zephyr ki Live awaaz sunai de rahi hai."); var r = await Call("voice.preview", new { voice = "Zephyr" }); Say?.Invoke(r.Str("message") ?? "Preview khatam ho gaya hai."); })),'
+Patch-Once $setupFile49 $zephyrOld $phase4Rows 'phase4 settings rows'
+Write-Host 'phase4 proactive hadood onboarding lag gaya, push user ke kehne par'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

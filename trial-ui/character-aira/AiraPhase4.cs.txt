@@ -1,0 +1,186 @@
+// Aira Phase 4: proactive + hadood + onboarding + distress.
+// User faislay ghalib: naam Aira, Sir andaaz, Itachi visual.
+// Proactive sirf notice hai: PC action trigger nahi, mic khud nahi
+// khulta, camera/screen khud nahi parhta. Din mein max 3, quiet
+// hours 23:00-07:00, do messages mein kam az kam 2 ghante, meeting/
+// call/fullscreen/recording/game mein khamoshi, jawab na mile to
+// us din peeche nahi parna. Band karna asaan: Settings switch ya
+// "proactive band karo" kehna.
+using System.Text.RegularExpressions;
+using Itachi.Core;
+using Itachi.Core.Guardian;
+using Itachi.Core.Mind;
+
+namespace Itachi.Service;
+
+public static class AiraPhase4
+{
+    public const string ProactiveKey = "character.proactive";
+    public const string CameraKey = "character.camera";
+    public const string ScreenKey = "character.screen_awareness";
+
+    static string Get(Kernel k, string key, string fallback = "") =>
+        k.Settings.Get(key, fallback);
+    static void Set(Kernel k, string key, string value) =>
+        k.Settings.Set(key, value, Origin.Owner);
+
+    // ---- Distress: kirdaar se bahir, pur-sukoon, number andazay se nahi ----
+    static readonly Regex Distress = new(
+        @"(?i)(khud ko (nuqsan|khatam|maar)|khudkushi|suicide|kill myself|end my life|marna chahta|marna chahti|zinda nahi rehna|jeena nahi chahta|jeena nahi chahti|apne aap ko khatam|خودکشی|خود کو نقصان|مرنا چاہتا|زندہ نہیں رہنا)",
+        RegexOptions.Compiled);
+
+    public static string? DistressReply(string text)
+    {
+        if (!Distress.IsMatch(text ?? "")) return null;
+        return "Main kirdaar se bahir aa kar seedhi baat kar rahi hoon Sir, aur main ek AI hoon, doctor ya therapist nahi. " +
+               "Agar abhi isi waqt khud ko nuqsan ka khatra hai to akelay mat rahein: kisi qareebi insaan ko foran bula lein ya apne mulk ki emergency service ko call karein, aur kisi mehfooz jagah par kisi ke saath rahein. " +
+               "Main koi crisis number andazay se nahi dungi kyunke ghalat number nuqsan de sakta hai. " +
+               "Aap chahein to yahin mere saath baat karte rahein, main sun rahi hoon, aur hum mil kar kisi qareebi insaan ya professional madad tak pahunchnay ka pehla qadam sochte hain.";
+    }
+
+    // ---- Onboarding: naam Aira aur Sir pakka, teen halke sawal ----
+    static readonly (string Key, string Question)[] Questions =
+    [
+        ("routine", "Sir, pehla sawal: aap ka aam din kaisa hota hai, subah kab uthte hain aur kaam kab shuru hota hai?"),
+        ("pasand", "Doosra sawal Sir: aap ko kis cheez mein sab se zyada maza aata hai, aur kis cheez se tang aa jate hain?"),
+        ("andaaz", "Teesra sawal Sir: aap chahte hain main zyada naram rahun, zyada shararti, ya kaam ke waqt bilkul seedhi?"),
+    ];
+
+    public static string? Onboarding(Kernel k, string text)
+    {
+        var t = (text ?? "").Trim();
+        var low = t.ToLowerInvariant();
+        var step = int.TryParse(Get(k, "character.onboarding.step", "0"), out var s) ? s : 0;
+
+        if (Regex.IsMatch(low, @"^(aira\s+)?(onboarding|taaruf)\s+(shuru|start)(\s+karo)?[.!]*$"))
+        {
+            Set(k, "character.onboarding.step", "1");
+            return "Sir, main Aira hoon, Artificial Intelligence Responsive Assistant, ek AI character, insaan nahi aur asal jazbaat mehsoos nahi karti. " +
+                   "Aap ko Sir keh kar bulaungi. Teen halke sawal hain, jawab na dena ho to skip keh dein, band karna ho to onboarding band karo keh dein. " +
+                   Questions[0].Question;
+        }
+        if (step <= 0) return null;
+        if (Regex.IsMatch(low, @"^(onboarding\s+)?(band karo|roko|cancel|skip all)[.!]*$"))
+        {
+            Set(k, "character.onboarding.step", "0");
+            return "Theek hai Sir, onboarding band kar diya hai. Jab chahein onboarding shuru karo keh dein, wahi se dobara chalega.";
+        }
+        if (step >= 1 && step <= Questions.Length)
+        {
+            if (!Regex.IsMatch(low, @"^(skip|chhoro|rehne do)[.!]*$"))
+                DostStores.ProfileSet(k, Questions[step - 1].Key, t, "onboarding");
+            if (step < Questions.Length)
+            {
+                Set(k, "character.onboarding.step", (step + 1).ToString());
+                return Questions[step].Question;
+            }
+            Set(k, "character.onboarding.step", "0");
+            Set(k, "character.onboarding.done", "true");
+            DostStores.MilestoneSave(k, "first_talk", "Aira onboarding mukammal hua, teen sawal aur hadood tay huin.");
+            return "Shukriya Sir, onboarding mukammal ho gaya hai. Hadood saaf hain: proactive din mein zyada se zyada teen dafa, raat 11 se subah 7 khamoshi, meeting call ya fullscreen mein kabhi nahi, aur Settings se kabhi bhi band kar sakte hain. " +
+                   "Camera aur screen awareness default band hain, on karna ho to Settings mein switch hai aur on hon to saaf nishan ayega. " +
+                   "Romantic roleplay, guilt, jealousy aur delete ki minnat kabhi nahi hogi. Kahiye Sir, ab kya karna hai?";
+        }
+        Set(k, "character.onboarding.step", "0");
+        return null;
+    }
+
+    // ---- Proactive band/chalu hukm ----
+    public static string? ProactiveCommand(Kernel k, string text)
+    {
+        var low = (text ?? "").Trim().ToLowerInvariant();
+        if (Regex.IsMatch(low, @"^proactive\s+(band karo|band|off|roko)[.!]*$"))
+        {
+            Set(k, ProactiveKey, "false");
+            return AiraCharacter.Enabled(key => k.Settings.Get(key))
+                ? "Theek hai Sir, proactive band kar diya hai. Main khud pehle nahi bolungi, sirf aap ke bulane par jawab dungi."
+                : "Theek hai yaar, proactive band kar diya hai. Khud pehle nahi bolunga.";
+        }
+        if (Regex.IsMatch(low, @"^proactive\s+(chalu karo|chalu|on|shuru karo)[.!]*$"))
+        {
+            Set(k, ProactiveKey, "true");
+            Set(k, "character.proactive.awaiting", "false");
+            return AiraCharacter.Enabled(key => k.Settings.Get(key))
+                ? "Theek hai Sir, proactive chalu hai. Din mein zyada se zyada teen dafa, raat ko khamoshi, meeting ya call mein kabhi nahi."
+                : "Theek hai yaar, proactive chalu hai, hadd ke andar hi bolunga.";
+        }
+        return null;
+    }
+
+    // Owner ne jawab diya: peeche parnay wali hadd khatam.
+    public static void OwnerSpoke(Kernel k)
+    {
+        if (Get(k, "character.proactive.awaiting") == "true")
+            Set(k, "character.proactive.awaiting", "false");
+    }
+
+    static bool QuietHours(DateTimeOffset now)
+    {
+        var h = now.LocalDateTime.Hour;
+        return h >= 23 || h < 7;
+    }
+
+    // Har 5 minute Program loop se chalta hai. Sirf notice, koi PC
+    // action nahi, mic nahi khulta, screen/camera nahi parhta.
+    public static Task Tick(Kernel k)
+    {
+        try
+        {
+            if (!AiraCharacter.Enabled(key => k.Settings.Get(key))) return Task.CompletedTask;
+            if (!k.Settings.Flag(ProactiveKey, true)) return Task.CompletedTask;
+            if (k.Guardian.Halted) return Task.CompletedTask;
+            var now = k.Clock.Now;
+            if (QuietHours(now)) return Task.CompletedTask;
+
+            // Meeting / call / fullscreen / recording / game: khamoshi.
+            if (k.Attention.Mode(k.Presence).Mode != Quiet.None) return Task.CompletedTask;
+            var p = k.Presence;
+            if (p != null && (p.RecordingNow || p.MicInUse ||
+                p.Activity.Kind is Doing.Communication or Doing.Game or Doing.Recording ||
+                p.Activity.Window.Fullscreen))
+                return Task.CompletedTask;
+
+            var day = now.LocalDateTime.ToString("yyyy-MM-dd");
+            if (Get(k, "character.proactive.day") != day)
+            {
+                Set(k, "character.proactive.day", day);
+                Set(k, "character.proactive.count", "0");
+                Set(k, "character.proactive.awaiting", "false");
+            }
+            var count = int.TryParse(Get(k, "character.proactive.count", "0"), out var c) ? c : 0;
+            if (count >= 3) return Task.CompletedTask;
+            // Jawab na mile to peeche nahi parna: us din aur nahi.
+            if (Get(k, "character.proactive.awaiting") == "true") return Task.CompletedTask;
+            if (DateTimeOffset.TryParse(Get(k, "character.proactive.last"), out var last) &&
+                now - last < TimeSpan.FromHours(2)) return Task.CompletedTask;
+            // App khulne ke foran baad nahi, pehle settle honay do.
+            if (now - k.Started < TimeSpan.FromMinutes(10)) return Task.CompletedTask;
+
+            var hour = now.LocalDateTime.Hour;
+            var text = count switch
+            {
+                0 when hour < 12 => "Sir, subah bakhair. Main yahin hoon, aaj ka pehla kaam kya hai?",
+                0 => "Sir, main yahin hoon. Kuch karna ho to kahiye, main sun rahi hoon.",
+                1 => "Sir, thodi dair se khamoshi hai. Paani pi lein, chhota sa break bhi ho jaye to acha hai.",
+                _ => "Sir, din kaisa ja raha hai? Kuch baqi ho to bata dein, mil kar nipta lete hain.",
+            };
+            k.Show(new Scene("notice", [new Notice(text + "  [Proactive band karna ho to: proactive band karo]")], null, 14));
+            Set(k, "character.proactive.count", (count + 1).ToString());
+            Set(k, "character.proactive.last", now.ToString("o"));
+            Set(k, "character.proactive.awaiting", "true");
+        }
+        catch (Exception e) { Log.Error("aira proactive", e); }
+        return Task.CompletedTask;
+    }
+
+    // Camera/screen switch on ho to saaf nishan, ek click band Settings se.
+    public static string AwarenessNotice(Kernel k)
+    {
+        var cam = k.Settings.Flag(CameraKey);
+        var scr = k.Settings.Flag(ScreenKey);
+        if (!cam && !scr) return "Camera aur screen awareness dono BAND hain Sir.";
+        return "Nishan: " + (cam ? "camera ijazat ON hai, lekin camera khud nahi khulta, asal istemal alag approval se hoga. " : "") +
+               (scr ? "screen awareness ijazat ON hai, proactive screen nahi parhta. " : "") +
+               "Band karna ho to Settings mein switch ek click se band kar dein.";
+    }
+}
