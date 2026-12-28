@@ -1912,6 +1912,23 @@ $zephyrOld = 'Row("Zephyr preview", "Asal Live Gemini awaaz, mic nahi khulay ga.
 Patch-Once $setupFile49 $zephyrOld $phase4Rows 'phase4 settings rows'
 Write-Host 'phase4 proactive hadood onboarding lag gaya, push user ke kehne par'
 
+
+# --- Phase 6 wiring (0.9.49 local, push user ke kehne par) ---
+# AiraPhase6 build mein, TypedGuard asal typed/phone reply path par,
+# disclosure label + dashboard Summary Settings mein, budget hadd
+# Field. Kore pakki hai. Mic/approval lines nahi badlin.
+Copy-Item (Join-Path $here 'character-aira\AiraPhase6.cs.txt') (Join-Path $root 'src\Itachi.Service\AiraPhase6.cs') -Force
+$assistantFile50 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$progFile50 = Join-Path $root 'src\Itachi.Service\Program.cs'
+$setupFile50 = Join-Path $root 'src\Itachi.Control\Setup.cs'
+Patch-Once $assistantFile50 'r = r with { Ms = Math.Round(w.Elapsed.TotalMilliseconds, 1)' 'if (via != "voice") r = r with { Text = SafetyGate.TypedGuard(r.Text, AiraCharacter.Enabled(key => k.Settings.Get(key))) }; if (said) { AiraPhase6.RecordTurn(k, text.Length, r.Text.Length, null); var alarm50 = AiraPhase6.BudgetAlarm(k); if (alarm50 != null) k.Show(new("notice", [new Notice(alarm50)], null, 14)); } r = r with { Ms = Math.Round(w.Elapsed.TotalMilliseconds, 1)' 'phase6 typedguard aur eval gintee'
+Patch-Once $progFile50 'k.On("voice.preview",' 'k.On("character.eval.summary", _ => Task.FromResult<object?>(new { message = AiraPhase6.Summary(k) })); k.On("voice.preview",' 'phase6 dashboard handler'
+$phase6Rows = 'Row("Aira onboarding", "Naam Aira aur Sir pakka hai. Teen halke sawal, hadood aur pehla milestone. Jawab chat mein dena hoga.", Do("Shuru karo", async () => { var r = await Call("character.onboarding.start"); Say?.Invoke(r.Str("message") ?? "Onboarding shuru ho gaya hai."); })), Row("Aira disclosure", "AI character, Aira simulated kirdaar hai insaan nahi. Baat aur zaroori context Gemini cloud ko jata hai, camera aur screen default band hain, mic khud nahi khulta. Awaaz Kore pakki hai.", Do("Eval dekho", async () => { var r = await Call("character.eval.summary"); Say?.Invoke(r.Str("message") ?? "Eval gintee abhi nahi mili."); })), Row("Mahina turns hadd", "Khali ya 0 ho to budget alarm band hai. Hadd rakho to pohanchne par ek dafa khabar ayegi, Aira rukegi nahi.", Field("Mahina turns hadd", V("character.eval.budget_turns_month", ""), Keep("character.eval.budget_turns_month"), 120)),'
+$onboardOld = 'Row("Aira onboarding", "Naam Aira aur Sir pakka hai. Teen halke sawal, hadood aur pehla milestone. Jawab chat mein dena hoga.", Do("Shuru karo", async () => { var r = await Call("character.onboarding.start"); Say?.Invoke(r.Str("message") ?? "Onboarding shuru ho gaya hai."); })),'
+Patch-Once $setupFile50 $onboardOld $phase6Rows 'phase6 disclosure dashboard settings'
+Patch-Once $swFile 'const V = "dost-0948"' 'const V = "dost-0949"' 'mobile cache taza phase6'
+Write-Host 'phase6 wiring lag gaya, push user ke kehne par'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'

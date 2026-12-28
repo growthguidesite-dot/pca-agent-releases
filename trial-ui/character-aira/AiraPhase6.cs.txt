@@ -1,0 +1,104 @@
+// Aira Phase 6: eval + polish ka dashboard hissa.
+// Golden scoring aur 7 din diary local eval script mein hain
+// (character-aira/tests/eval_phase6.py). Ye module app ke andar sirf
+// asal gintee rakhta hai: turns, harf, pehli awaaz tak ka waqt jab
+// caller naap kar de. Token gintee andaza hai (harf/4) aur label mein
+// saaf likha hai, qeemat invent nahi ki gayi. Budget alarm sirf tab
+// jab owner khud mahina turns ki hadd Settings mein rakhe, default
+// band hai. Koi PC action nahi, mic nahi khulta, secret record nahi.
+using Itachi.Core;
+
+namespace Itachi.Service;
+
+public static class AiraPhase6
+{
+    public const string BudgetKey = "character.eval.budget_turns_month";
+
+    static string Get(Kernel k, string key, string fallback = "") =>
+        k.Settings.Get(key, fallback);
+    static void Set(Kernel k, string key, string value) =>
+        k.Settings.Set(key, value, Origin.Owner);
+    static long Num(Kernel k, string key) =>
+        long.TryParse(Get(k, key, "0"), out var v) ? v : 0;
+
+    static void MonthReset(Kernel k)
+    {
+        var month = DateTimeOffset.Now.ToString("yyyy-MM");
+        if (Get(k, "character.eval.month") == month) return;
+        Set(k, "character.eval.month", month);
+        foreach (var key in new[]
+                 {
+                     "character.eval.turns", "character.eval.chars_in",
+                     "character.eval.chars_out", "character.eval.latency_ms_total",
+                     "character.eval.latency_count", "character.eval.alarm_shown",
+                 })
+            Set(k, key, "0");
+    }
+
+    // Har mukammal turn par ek dafa. latencyMs sirf tab do jab asal
+    // naapa ho (bolna khatam se pehli awaaz tak), warna null rakho,
+    // jhooti latency kabhi record nahi hogi.
+    public static void RecordTurn(Kernel k, int charsIn, int charsOut, long? latencyMs)
+    {
+        try
+        {
+            MonthReset(k);
+            Set(k, "character.eval.turns", (Num(k, "character.eval.turns") + 1).ToString());
+            Set(k, "character.eval.chars_in",
+                (Num(k, "character.eval.chars_in") + Math.Max(0, charsIn)).ToString());
+            Set(k, "character.eval.chars_out",
+                (Num(k, "character.eval.chars_out") + Math.Max(0, charsOut)).ToString());
+            if (latencyMs is > 0)
+            {
+                Set(k, "character.eval.latency_ms_total",
+                    (Num(k, "character.eval.latency_ms_total") + latencyMs.Value).ToString());
+                Set(k, "character.eval.latency_count",
+                    (Num(k, "character.eval.latency_count") + 1).ToString());
+            }
+        }
+        catch (Exception e) { Log.Error("aira eval record", e); }
+    }
+
+    // Budget alarm: owner ki rakhi hadd cross ho to ek dafa notice,
+    // har turn par tang nahi. Hadd 0 ya khaali ho to alarm band hai.
+    public static string? BudgetAlarm(Kernel k)
+    {
+        try
+        {
+            MonthReset(k);
+            var budget = Num(k, BudgetKey);
+            if (budget <= 0) return null;
+            if (Num(k, "character.eval.turns") < budget) return null;
+            if (Get(k, "character.eval.alarm_shown") == "1") return null;
+            Set(k, "character.eval.alarm_shown", "1");
+            return "Sir, is mahinay ke turns aap ki rakhi hadd " + budget +
+                   " tak pohanch gaye hain. Ye sirf khabar hai, main ruk nahi rahi, " +
+                   "hadd Settings mein badal sakte hain.";
+        }
+        catch (Exception e) { Log.Error("aira eval alarm", e); return null; }
+    }
+
+    // Settings/dashboard summary. Jo naapa nahi gaya woh saaf likha hai.
+    public static string Summary(Kernel k)
+    {
+        MonthReset(k);
+        var turns = Num(k, "character.eval.turns");
+        var charsIn = Num(k, "character.eval.chars_in");
+        var charsOut = Num(k, "character.eval.chars_out");
+        var latCount = Num(k, "character.eval.latency_count");
+        var latency = latCount > 0
+            ? "pehli awaaz tak ausat " + (Num(k, "character.eval.latency_ms_total") / latCount) +
+              " ms (" + latCount + " naapi hui calls)"
+            : "pehli awaaz tak latency abhi naapi nahi gayi";
+        var budget = Num(k, BudgetKey);
+        return AiraCharacter.DisclosureLabel + ". Is mahinay turns " + turns +
+               ", bheje gaye harf " + charsIn + ", jawab ke harf " + charsOut +
+               ", token andaza takreeban " + ((charsIn + charsOut) / 4) +
+               " (harf/4, asal bill nahi). " + latency + ". " +
+               (budget > 0 ? "Mahina budget hadd " + budget + " turns hai."
+                           : "Mahina budget hadd rakhi nahi, alarm band hai.") +
+               " SafetyGate ne is session mein " + SafetyGate.BlockedCount +
+               " mana jumlay rokay, parse fail lagataar " +
+               AiraCharacter.ParseFailStreak + " hain.";
+    }
+}

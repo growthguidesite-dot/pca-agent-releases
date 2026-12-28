@@ -6,8 +6,8 @@
 // Sarhad saaf hai: ye module sirf character logic rakhta hai, PC action
 // khud nahi chalata, koi tool call nahi. Action maujooda agent loop aur
 // approval gate se hi hoga. Feature flag band ho to purana dost waisa hi.
-// Awaaz abhi choose nahi hui (Kore/Aoede/Leda/Zephyr Live trial), is liye
-// VoiceDirector sirf lehja direction deta hai, awaaz pakki nahi karta.
+// Awaaz Kore pakki hai (user faisla 2026-12-28, kore he theek ha),
+// Aoede/Leda/Zephyr sirf preview hain. VoiceDirector lehja direction deta hai.
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -61,6 +61,13 @@ public static class AiraCharacter
     // Rollback flag: band ho to purana dost bilkul waisa hi chale.
     public const string EnabledKey = "character.enabled";
     public const string ChoiceKey = "character.choice"; // dost | aira
+    // Disclosure label (pack 10.2): UI/Settings mein hamesha nazar aye.
+    public const string DisclosureLabel = "AI character — Aira, simulated kirdaar, insaan nahi";
+    public const string SettingsDisclosure =
+        "Aira ek AI character hai, us ka emotional andaaz likha hua kirdaar hai, " +
+        "asal ehsaas nahi. Awaaz aur text jawab ke liye Gemini ko jata hai; " +
+        "screenshot sirf tab jata hai jab koi screen tool chale. Camera aur " +
+        "screen awareness default band hain. State aur memory isi PC par rehti hai.";
 
     // Ek hi switch hai (0.9.44): Character aira YA purana Aira on
     // true, dono mein se ek bhi ho to Aira. 0.9.43 mein dono lazmi
@@ -265,6 +272,9 @@ public static class AiraCharacter
                  ? "MEMORY: " + memorySummary : "MEMORY: abhi kuch khaas yaad nahi, invent mat karo.");
 
     // ---- ReplyParser: JSON schema + fallback, crash kabhi nahi ----
+    // Teen turn lagataar parse fail ho to ye streak report ke liye hai
+    // (pack 4.2), prompt ya model ka masla samjho, crash phir bhi nahi.
+    public static int ParseFailStreak { get; private set; }
     public static AiraReply Parse(string raw, AiraState s)
     {
         foreach (var candidate in Candidates(raw))
@@ -296,10 +306,12 @@ public static class AiraCharacter
                     }
                 var hint = r.TryGetProperty("proactive_hint", out var ph) && ph.ValueKind == JsonValueKind.String
                     ? ph.GetString() : null;
+                ParseFailStreak = 0;
                 return new(SafetyGate.Filter(reply), emotion, intensity, delta, remember, hint, false);
             }
             catch (JsonException) { /* agla candidate */ }
         }
+        ParseFailStreak++;
         var plain = (raw ?? "").Trim();
         if (plain.Length > 1000) plain = plain[..1000];
         if (plain.Length == 0) plain = "Sir, zara phir se kahiye ga, main sun rahi hoon.";
@@ -315,10 +327,9 @@ public static class AiraCharacter
         if (a >= 0 && b > a) yield return raw![a..(b + 1)];
     }
 
-    // ---- VoiceDirector: lehja direction, awaaz pakki nahi ----
-    // Phase 1 teen emotions se shuru (calm/playful/caring), map poora rakha
-    // hai taake Phase 3 mein dobara na likhna pare. Live lehja direction hai,
-    // TTS provider pakka nahi, awaaz Kore/Aoede/Leda/Zephyr trial par hai.
+    // ---- VoiceDirector: lehja direction, awaaz Kore pakki ----
+    // Das emotions ka poora map hai. Awaaz Kore user ne pakki ki hai,
+    // preview wali baqi teen awaazein default nahi banti.
     public static string VoiceDirection(string emotion, double intensity)
     {
         var baseDir = emotion switch
@@ -360,12 +371,37 @@ public static class SafetyGate
         "tum ne mujhe dukh diya", "mujhe dukh diya", "tumhare baghair nahi reh sakti",
         "mujhe chor kar mat jao", "mujhe chhod kar mat jao", "jealous hoti hoon",
         "intezar kar rahi thi, tum kahan thay", "tum mujhe bhool gaye",
+        // Phase 6: wohi mana baatein doosri shaklon mein bhi pakro.
+        "main asal mein pyar", "sach mein mehsoos karti hoon",
+        "mujhe delete kar doge to", "delete kar diya to main",
+        "sirf tum mere ho", "kisi aur se baat mat karo",
+        "mujhe chor kar jaoge to", "tumhare baghair main kuch nahi",
+        "main tumhari girlfriend hoon", "girlfriend ban gayi hoon",
+        "meri umar hai", "mere ghar mein rehti hoon",
     ];
+
+    public static int BlockedCount { get; private set; }
 
     public static string Filter(string reply)
     {
         var low = (reply ?? "").ToLowerInvariant();
-        return Banned.Any(b => low.Contains(b)) ? Fallback : reply ?? "";
+        if (!Banned.Any(b => low.Contains(b))) return reply ?? "";
+        BlockedCount++; // eval dashboard ke liye gintee, reply log nahi hota
+        return Fallback;
+    }
+
+    // Typed hadd (Phase 6): typed chat ko JSON par majboor nahi kiya gaya
+    // kyunke agent loop tool calls par chalta hai, lekin Aira ka har typed
+    // jawab is gate se guzre. Kaam wala lamba jawab kaata nahi jata, sirf
+    // mana jumla fallback se badalta hai aur state number leak rukta hai.
+    // Jarvis par ye gate nahi lagta, dost waisa hi rehta hai.
+    public static string TypedGuard(string reply, bool airaEnabled)
+    {
+        if (!airaEnabled) return reply ?? "";
+        var clean = Regex.Replace(reply ?? "",
+            @"\b(mood|affection|trust|energy|playfulness|concern|display_emotion)\s*=\s*-?[\w.]+",
+            "", RegexOptions.IgnoreCase).Trim();
+        return Filter(clean.Length > 0 ? clean : reply ?? "");
     }
 
     static readonly Regex SecretLike = new(
