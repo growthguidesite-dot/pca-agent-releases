@@ -1679,6 +1679,51 @@ Patch-Once $setupFile43 $moodRow43 $airaRows43 'aira settings rows'
 Patch-Once $swFile 'const V = "dost-0942"' 'const V = "dost-0943"' 'mobile cache taza aira'
 Write-Host 'aira character phase 1 lag gaya'
 
+
+# --- Aira toggle switch (0.9.44, local) ---
+# Wajah 0.9.43 mein Aira on true likhne par kuch nahi hua: dono
+# settings lazmi thin, Character aira AUR Aira on true. User ne sirf
+# true likha, Character dost raha, is liye PersonaBlock khaali raha.
+# Enter save karta hai, masla save ka nahi do-shart ka tha.
+# Ab: ek hi switch. Settings mein Pick toggle Jarvis/Aira, overlay
+# dock mein Aira button, overlay line par [Aira/Jarvis] dabana, aur
+# voice/typed hukm Aira ko bulao / Jarvis ko bulao. Purana true bhi
+# Aira hi samjha jayega taake user ki lagi setting kaam kare.
+$setupFile44 = Join-Path $root 'src\Itachi.Control\Setup.cs'
+$progFile44 = Join-Path $root 'src\Itachi.Service\Program.cs'
+$assistantFile44 = Join-Path $root 'src\Itachi.Service\Assistant.cs'
+$convFile44 = Join-Path $root 'src\Itachi.Service\Voice\Conversation.cs'
+$shellAppFile44 = Join-Path $root 'src\Itachi.Shell\App.cs'
+$hudFile44 = Join-Path $root 'src\Itachi.Spatial\Hud.cs'
+$actsFile44 = Join-Path $root 'src\Itachi.Spatial\Acts.cs'
+# Settings: true/false likhna khatam, ek Pick toggle.
+$airaRowsOld44 = ' Row("Character", "dost ya aira likho. Aira ke liye Character aira aur Aira on true, dono.", Field("Character", V("character.choice", "dost"), Keep("character.choice"), 160)), Row("Aira on", "true ya false. Band ho to purana dost waisa hi chalega.", Field("Aira on", V("character.enabled", "false"), Keep("character.enabled"), 160)),'
+$airaRowsNew44 = ' Row("Character", "Ek toggle hai. Aira chuno to Aira Sir andaaz mein ayegi, Jarvis chuno to purana dost wapas. Overlay dock ke Aira button aur Aira ko bulao / Jarvis ko bulao kehne se bhi switch hota hai.", Pick("Character", [("dost", "Jarvis / Dost"), ("aira", "Aira")], V("character.choice", V("character.enabled", "false") == "true" ? "aira" : "dost"), async v => { await Keep("character.choice")(v); await Keep("character.enabled")(v == "aira" ? "true" : "false"); }))),'
+Patch-Once $setupFile44 $airaRowsOld44 $airaRowsNew44 'aira settings ek toggle'
+# Core: character.toggle / character.set, dono keys ek saath, notice.
+$charHandler44 = 'k.On("character.toggle", _ => { var toAira = !AiraCharacter.Enabled(key => k.Settings.Get(key)); k.Settings.Set("character.choice", toAira ? "aira" : "dost", Origin.Owner); k.Settings.Set("character.enabled", toAira ? "true" : "false", Origin.Owner); k.Pipe.Broadcast("character", new { aira = toAira }); k.Show(new("notice", [new Notice(toAira ? "Aira aa gayi hai Sir, ab Aira andaaz mein baat hogi. Jarvis ko bulao kaho to dost wapas aa jayega." : "Jarvis wapas aa gaya yaar, purana dost andaaz chalega. Aira ko bulao kaho to Aira aa jayegi.")], null, 8)); return Done; }); k.On("character.set", a => { var toAira = a.Str("who") == "aira"; k.Settings.Set("character.choice", toAira ? "aira" : "dost", Origin.Owner); k.Settings.Set("character.enabled", toAira ? "true" : "false", Origin.Owner); k.Pipe.Broadcast("character", new { aira = toAira }); return Done; }); k.On("activity.open",'
+Patch-Once $progFile44 'k.On("activity.open",' $charHandler44 'character toggle core'
+# Typed/phone hukm: Aira ko bulao / Jarvis ko bulao / Aira switch.
+$askOld44 = 'var i = k.Workflows.Read(text);'
+$askNew44 = 'var charSwitch44 = Regex.Match(text.Trim(), @"^(aira|jarvis|dost)\s+(ko\s+)?(bulao|switch|aa\s*jao|aajao)[.!]*$|^aira\s+switch[.!]*$", RegexOptions.IgnoreCase); if (charSwitch44.Success) { var toAira44 = !text.Trim().StartsWith("jarvis", StringComparison.OrdinalIgnoreCase) && !text.Trim().StartsWith("dost", StringComparison.OrdinalIgnoreCase); k.Settings.Set("character.choice", toAira44 ? "aira" : "dost", Origin.Owner); k.Settings.Set("character.enabled", toAira44 ? "true" : "false", Origin.Owner); k.Pipe.Broadcast("character", new { aira = toAira44 }); r = new(toAira44 ? "Aira aa gayi hai Sir, ab Aira andaaz mein baat hogi." : "Jarvis wapas aa gaya yaar, purana dost andaaz chalega.", null, lang, "character.switch", Ms: w.Elapsed.TotalMilliseconds); k.Show(new("notice", [new Notice(r.Text)], null, 8)); k.Mood("idle"); return r; } var i = k.Workflows.Read(text);'
+Patch-Once $assistantFile44 $askOld44 $askNew44 'typed aira jarvis switch'
+# Voice chalti call: hukm sunte hi setting badlo aur Live ko naya
+# kirdaar bata do, taake usi call mein andaaz badal jaye.
+$spokenOld44 = 'else if (i?.Name is "stop") { k.Assistant.Interrupt(); Rest(); }'
+$spokenNew44 = 'else if (Regex.IsMatch(heard.Trim(), @"^(aira|jarvis|dost)\s+(ko\s+)?(bulao|switch|aa\s*jao|aajao)[.!]*$|^aira\s+switch[.!]*$", RegexOptions.IgnoreCase)) { var toAira44 = !heard.Trim().StartsWith("jarvis", StringComparison.OrdinalIgnoreCase) && !heard.Trim().StartsWith("dost", StringComparison.OrdinalIgnoreCase); k.Settings.Set("character.choice", toAira44 ? "aira" : "dost", Origin.Owner); k.Settings.Set("character.enabled", toAira44 ? "true" : "false", Origin.Owner); k.Pipe.Broadcast("character", new { aira = toAira44 }); k.Show(new("notice", [new Notice(toAira44 ? "Aira aa gayi hai Sir." : "Jarvis wapas aa gaya yaar.")], null, 8)); if (_live?.Open == true) _ = _live.Tell(toAira44 ? "[System] Character switch ho gaya hai: ab tum Aira ho, Sir ko Sir keh kar naram emotional halki narazgi intezar walay andaaz mein Roman Urdu bolo, yaar tum wala dost andaaz band. Abhi chhota sa salaam Aira andaaz mein karo." : "[System] Character switch ho gaya hai: ab tum Jarvis dost ho, yaar tum walay informal dost andaaz mein Roman Urdu bolo, Sir wala Aira andaaz band. Abhi chhota sa salaam dost andaaz mein karo."); } else if (i?.Name is "stop") { k.Assistant.Interrupt(); Rest(); }'
+Patch-Once $convFile44 $spokenOld44 $spokenNew44 'voice aira jarvis switch chalti call'
+# Overlay line par toggle: [Aira]/[Jarvis] label aur dabane wali jagah.
+Patch-Once $shellAppFile44 'SceneView? _view; OverlayWindow? _actHit;' 'SceneView? _view; OverlayWindow? _actHit; OverlayWindow? _charHit; bool _aira;' 'character toggle field shell'
+Patch-Once $shellAppFile44 'case "activity": ActivityLine(d); break;' 'case "character": _aira = d.Bool("aira") == true; Caption(false, _aira ? "[Aira] Aira aa gayi hai Sir, Jarvis ko bulao kaho to dost wapas" : "[Jarvis] Jarvis wapas hai yaar, Aira ko bulao kaho to Aira ayegi", false); break; case "activity": ActivityLine(d); break;' 'character event shell'
+Patch-Once $shellAppFile44 'var line = mark +' 'var line = (_aira ? "[Aira] " : "[Jarvis] ") + mark +' 'overlay line character label'
+Patch-Once $shellAppFile44 'if (active && _actHit == null)' 'if (_charHit == null) { var cx44 = _screen.W / _screen.Scale / 2; _charHit = Press(new Hot("character", cx44 - 270, 34, 120, 34)); } if (active && _actHit == null)' 'overlay character dabane ki jagah'
+Patch-Once $shellAppFile44 'case Native.WM_LBUTTONUP: if (h.Id == "stop") _ = Send("stop");' 'case Native.WM_LBUTTONUP: if (h.Id == "character") _ = Send("character.toggle"); else if (h.Id == "stop") _ = Send("stop");' 'overlay character toggle dabay'
+# Cockpit dock mein Aira button.
+Patch-Once $hudFile44 '("activity", "\uE823", "Activity"), ("chat", "\uE8BD", "Chat")' '("character", "\uE77B", "Aira"), ("activity", "\uE823", "Activity"), ("chat", "\uE8BD", "Chat")' 'dock aira toggle button'
+Patch-Once $actsFile44 'case "activity": if (_online) _ = Send("activity.open");' 'case "character": if (_online) _ = Send("character.toggle"); else return "the core isn''t connected"; break; case "activity": if (_online) _ = Send("activity.open");' 'dock aira toggle act'
+Patch-Once $swFile 'const V = "dost-0943"' 'const V = "dost-0944"' 'mobile cache taza aira toggle'
+Write-Host 'aira toggle switch lag gaya'
+
 # Asal packaging. Sirf ek lafz badla hai: SmallestSize is PowerShell version mein
 # nahi hai, is liye Optimal. Baqi asal code waisa hi hai.
 $pkg = Join-Path $root 'scripts\package.ps1'
